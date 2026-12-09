@@ -6,6 +6,8 @@
   <title>QuickMedia — 高性能多协议流媒体服务器</title>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
   <style>
     :root {
       --bg: #070b14; --bg2: #0f172a; --card: rgba(30, 41, 59, 0.72);
@@ -160,6 +162,7 @@
       </a>
       <nav class="menu">
         <button id="nav-home" class="active" onclick="showView('home')">主页</button>
+        <button id="nav-demo" onclick="showView('demo')">🎬 播放 Demo &amp; 推流</button>
         <button id="nav-user" onclick="showView('user')">用户手册</button>
         <button id="nav-arch" onclick="showView('arch')">架构手册</button>
         <a class="gh" href="https://github.com/yejinlei/QuickMedia" target="_blank">GitHub ↗</a>
@@ -239,6 +242,46 @@ go build -o quickmedia ./cmd/quickmedia
       </div>
     </section>
 
+    <!-- Demo & Push View -->
+    <section id="demoView" style="display:none;padding:32px 0 64px">
+      <div class="doc-shell" style="max-width:1120px">
+        <h1 style="font-size:24px;color:#fff;margin-bottom:14px">🎬 多协议播放器 Demo &amp; 全协议推流命令生成</h1>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:20px;background:#070b14;padding:14px;border-radius:10px;border:1px solid var(--border)">
+          <label style="font-size:13px;color:var(--muted)">服务地址:</label>
+          <input id="demoHost" value="127.0.0.1" oninput="updatePushCmds()" style="width:150px;background:#1e293b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:13px" />
+          <label style="font-size:13px;color:var(--muted)">HTTP端口:</label>
+          <input id="demoPort" value="8080" oninput="updatePushCmds()" style="width:78px;background:#1e293b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:13px" />
+          <label style="font-size:13px;color:var(--muted)">流路径:</label>
+          <input id="demoPath" value="live/cam1" oninput="updatePushCmds()" style="width:150px;background:#1e293b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:13px" />
+          <input id="demoToken" placeholder="可选 Token" style="width:130px;background:#1e293b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:13px" />
+          <button class="btn btn-primary" style="padding:8px 16px;font-size:13px" onclick="demoPlayAll()">▶ 四协议同屏播放</button>
+          <button class="btn btn-secondary" style="padding:8px 14px;font-size:13px" onclick="demoStopAll()">■ 停止</button>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px;margin-bottom:28px">
+          <div class="feat" style="padding:14px">
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px"><strong style="color:var(--accent)">1. WebRTC (WHEP)</strong><span id="dst-whep" style="font-size:12px;color:var(--green)">待机</span></div>
+            <video id="dv-whep" controls autoplay muted playsinline style="width:100%;height:220px;background:#000;border-radius:8px"></video>
+          </div>
+          <div class="feat" style="padding:14px">
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px"><strong style="color:var(--accent)">2. WS-FLV</strong><span id="dst-wsflv" style="font-size:12px;color:var(--green)">待机</span></div>
+            <video id="dv-wsflv" controls autoplay muted playsinline style="width:100%;height:220px;background:#000;border-radius:8px"></video>
+          </div>
+          <div class="feat" style="padding:14px">
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px"><strong style="color:var(--accent)">3. HTTP-FLV</strong><span id="dst-httpflv" style="font-size:12px;color:var(--green)">待机</span></div>
+            <video id="dv-httpflv" controls autoplay muted playsinline style="width:100%;height:220px;background:#000;border-radius:8px"></video>
+          </div>
+          <div class="feat" style="padding:14px">
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px"><strong style="color:var(--accent)">4. HLS / LL-HLS</strong><span id="dst-hls" style="font-size:12px;color:var(--green)">待机</span></div>
+            <video id="dv-hls" controls autoplay muted playsinline style="width:100%;height:220px;background:#000;border-radius:8px"></video>
+          </div>
+        </div>
+
+        <h2 style="font-size:18px;color:var(--accent);margin-bottom:12px">📡 如何推各种流（自动根据上方地址生成）</h2>
+        <div class="doc" id="pushCmdsBox"></div>
+      </div>
+    </section>
+
     <!-- Docs View -->
     <section id="docView">
       <div class="doc-shell">
@@ -265,10 +308,12 @@ go build -o quickmedia ./cmd/quickmedia
       if (activeBtn) activeBtn.classList.add('active');
 
       const homeEl = document.getElementById('homeView');
+      const demoEl = document.getElementById('demoView');
       const docEl = document.getElementById('docView');
 
       if (view === 'home') {
         homeEl.style.display = 'block';
+        demoEl.style.display = 'none';
         docEl.style.display = 'none';
         document.title = 'QuickMedia — 高性能多协议流媒体服务器';
         history.replaceState(null, '', '#home');
@@ -276,7 +321,19 @@ go build -o quickmedia ./cmd/quickmedia
         return;
       }
 
+      if (view === 'demo') {
+        homeEl.style.display = 'none';
+        demoEl.style.display = 'block';
+        docEl.style.display = 'none';
+        document.title = 'QuickMedia — 多协议播放 Demo & 推流指南';
+        history.replaceState(null, '', '#demo');
+        updatePushCmds();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
       homeEl.style.display = 'none';
+      demoEl.style.display = 'none';
       docEl.style.display = 'block';
       const cfg = DOCS[view] || DOCS.user;
       document.title = cfg.title;
@@ -302,8 +359,81 @@ go build -o quickmedia ./cmd/quickmedia
       }
     }
 
+    let dPC = null, dFlv = {}, dHls = null;
+    function demoBase() {
+      const h = document.getElementById('demoHost').value.trim() || '127.0.0.1';
+      const port = document.getElementById('demoPort').value.trim() || '8080';
+      const p = (document.getElementById('demoPath').value.trim() || 'live/cam1').replace(/^\/+/, '');
+      const tok = document.getElementById('demoToken').value.trim();
+      return { h, port, p, tok, http: `http://${h}:${port}`, ws: `ws://${h}:${port}` };
+    }
+    function updatePushCmds() {
+      const { h, port, p } = demoBase();
+      document.getElementById('pushCmdsBox').innerHTML = `
+        <p><strong>1. SRT 广电弱网推流（推荐公网/弱网）：</strong></p>
+        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
+  -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \\
+  -f mpegts "srt://${h}:9000?streamid=publish:${p}&amp;latency=120000"</code></pre>
+        <p><strong>2. RTSP 推流（TCP 传输）：</strong></p>
+        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
+  -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \\
+  -f rtsp -rtsp_transport tcp rtsp://${h}:8554/${p}</code></pre>
+        <p><strong>3. RTMP 推流（OBS / FFmpeg 通用）：</strong></p>
+        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
+  -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \\
+  -f flv rtmp://${h}:1935/${p}</code></pre>
+        <p><strong>4. WebRTC WHIP 推流（OBS 30+ 内置 WHIP）：</strong></p>
+        <pre><code>WHIP Server URL: http://${h}:${port}/whip?path=${p}</code></pre>
+      `;
+    }
+    async function demoPlayAll() {
+      demoStopAll();
+      const { http, ws, p, tok } = demoBase();
+      const q = tok ? ('?token=' + encodeURIComponent(tok)) : '';
+      // WHEP
+      try {
+        document.getElementById('dst-whep').textContent = '协商中...';
+        dPC = new RTCPeerConnection();
+        dPC.addTransceiver('video', { direction: 'recvonly' });
+        dPC.addTransceiver('audio', { direction: 'recvonly' });
+        dPC.ontrack = (ev) => { document.getElementById('dv-whep').srcObject = ev.streams[0]; document.getElementById('dst-whep').textContent = '播放中'; };
+        const offer = await dPC.createOffer();
+        await dPC.setLocalDescription(offer);
+        const resp = await fetch(`${http}/whep?path=${encodeURIComponent(p)}${tok ? '&token='+encodeURIComponent(tok) : ''}`, { method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: offer.sdp });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        await dPC.setRemoteDescription({ type: 'answer', sdp: await resp.text() });
+      } catch (e) { document.getElementById('dst-whep').textContent = '失败: ' + e.message; }
+      // WS-FLV & HTTP-FLV
+      ['wsflv', 'httpflv'].forEach(k => {
+        const url = (k === 'wsflv' ? ws : http) + '/' + p + '.flv' + q;
+        if (window.mpegts && mpegts.getFeatureList().mseLivePlayback) {
+          const pl = mpegts.createPlayer({ type: 'flv', isLive: true, url });
+          const v = document.getElementById('dv-' + k);
+          pl.attachMediaElement(v); pl.load(); pl.play();
+          v.onplaying = () => document.getElementById('dst-' + k).textContent = '播放中';
+          dFlv[k] = pl;
+        }
+      });
+      // HLS
+      const hlsUrl = `${http}/live/${p}/index.m3u8${q}`;
+      const vh = document.getElementById('dv-hls');
+      vh.onplaying = () => document.getElementById('dst-hls').textContent = '播放中';
+      if (window.Hls && Hls.isSupported()) { dHls = new Hls({ lowLatencyMode: true }); dHls.loadSource(hlsUrl); dHls.attachMedia(vh); }
+      else { vh.src = hlsUrl; }
+    }
+    function demoStopAll() {
+      if (dPC) { dPC.close(); dPC = null; }
+      Object.values(dFlv).forEach(pl => pl.destroy()); dFlv = {};
+      if (dHls) { dHls.destroy(); dHls = null; }
+      ['whep', 'wsflv', 'httpflv', 'hls'].forEach(k => {
+        const v = document.getElementById('dv-' + k);
+        v.pause(); v.srcObject = null; v.removeAttribute('src'); v.load();
+        document.getElementById('dst-' + k).textContent = '待机';
+      });
+    }
+
     const hash = location.hash.replace('#', '');
-    if (hash === 'user' || hash === 'arch') {
+    if (hash === 'user' || hash === 'arch' || hash === 'demo') {
       showView(hash);
     } else {
       showView('home');
