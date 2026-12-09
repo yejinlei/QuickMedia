@@ -5,9 +5,9 @@
 ## 当前状态
 
 - **M0 骨架已完成**：L0 (`memory/`)、L1 (`transport/`)、L2 (`container/`)、L3 (`adapters/`)、L5 (`kernel/`) 分层落位，架构门禁 `tools/lint/archgate.sh` 强制单向依赖。
-- **已内建协议**：RTSP / RTSPS、RTMP / RTMPS、HTTP-FLV、HLS、WebRTC (WHIP/WHEP)。
-- **已内建编解码与封装**：H.264、AAC、Opus、AnnexB、FLV、MPEG-TS。
-- **M1 推进中（聚焦：浏览器超低延迟 + 广电弱网）**：补齐 SRT、MPEG-TS (UDP/组播/Unix)、WS-FLV、LL-HLS、Control API / Prometheus 与性能压测基线。
+- **已内建协议**：RTSP / RTSPS、RTMP / RTMPS、HTTP-FLV / WS-FLV、HLS / LL-HLS、WebRTC (WHIP/WHEP)、SRT（含 Caller 主动拉流与鉴权）、MPEG-TS（UDP/组播/TS 透传/Raw RTP）、MoQ。
+- **已内建编解码与能力**：H.264、H.265 (HEVC)、AAC、Opus、AAC→Opus 转码、DVR 录像与 Seek 回放、动态主动拉流代理、多实例横向扩展（Peer Mesh + Singleflight 级联回源）。
+- **可观测与管理**：内嵌 Web 控制台 (`/ui/`)、四协议同屏播放 Demo (`/demo/`)、Control API (`/api/v1/*`)、Prometheus (`/metrics`)、热更新安全策略（IP/CIDR + 推拉流 Token + 持久化）。
 
 ## 快速开始
 
