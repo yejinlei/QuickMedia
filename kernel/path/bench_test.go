@@ -53,6 +53,12 @@ func BenchmarkFanout100Subscribers(b *testing.B) {
 	benchmarkFanout(b, 100)
 }
 
+// BenchmarkFanout500Subscribers measures zero-copy fan-out throughput and
+// allocations from 1 publisher to 500 concurrent subscribers.
+func BenchmarkFanout500Subscribers(b *testing.B) {
+	benchmarkFanout(b, 500)
+}
+
 func benchmarkFanout(b *testing.B, nSubs int) {
 	cfg := path.DefaultConfig()
 	cfg.RingSize = 4096

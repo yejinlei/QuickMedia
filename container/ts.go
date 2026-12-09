@@ -23,6 +23,9 @@ import (
 // TSStreamTypeH264 is the MPEG-TS stream type for H.264.
 const TSStreamTypeH264 byte = 0x1b
 
+// TSStreamTypeH265 is the MPEG-TS stream type for H.265 (HEVC).
+const TSStreamTypeH265 byte = 0x24
+
 // TSStreamTypeAAC is the MPEG-TS stream type for AAC.
 const TSStreamTypeAAC byte = 0x0f
 

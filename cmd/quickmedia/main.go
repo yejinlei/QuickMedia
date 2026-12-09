@@ -29,6 +29,7 @@ import (
 
 	_ "github.com/yejinlei/quickmedia/adapters/hls"
 	_ "github.com/yejinlei/quickmedia/adapters/httpflv"
+	_ "github.com/yejinlei/quickmedia/adapters/moq"
 	_ "github.com/yejinlei/quickmedia/adapters/mpegts"
 	_ "github.com/yejinlei/quickmedia/adapters/rtmp"
 	_ "github.com/yejinlei/quickmedia/adapters/rtsp"
@@ -36,6 +37,7 @@ import (
 	_ "github.com/yejinlei/quickmedia/adapters/webtc"
 	_ "github.com/yejinlei/quickmedia/container/aac"
 	_ "github.com/yejinlei/quickmedia/container/h264"
+	_ "github.com/yejinlei/quickmedia/container/h265"
 	_ "github.com/yejinlei/quickmedia/container/opus"
 
 	"github.com/yejinlei/quickmedia/adapters/hls"
