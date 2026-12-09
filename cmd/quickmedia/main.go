@@ -185,12 +185,14 @@ func run(c *Config) (runResult, error) {
 	}
 
 	// HLS playlists and HTTP-FLV/WS-FLV both speak HTTP, so one mux and one
-	// listener serve them alongside Control API (/api/v1/) and /metrics.
+	// listener serve them alongside Control API (/api/v1/), /metrics, and /ui/.
+	sec := NewSecurityManager(SecurityPolicy{})
 	mux := http.NewServeMux()
-	mux.Handle("/", hhttpflv.NewServer(mgr))
-	ctrlHandler := newControlHandler(mgr, time.Now())
+	mux.Handle("/", sec.Middleware(nil, hhttpflv.NewServer(mgr)))
+	ctrlHandler := newControlHandler(mgr, sec, time.Now())
 	mux.Handle("/api/v1/", ctrlHandler)
 	mux.Handle("/metrics", ctrlHandler)
+	mux.Handle("/ui/", newUIHandler())
 	// HLS is keyed by its first path segment, so the mount prefix has to be
 	// removed before the adapter sees the URL: otherwise /live/stream/index.m3u8
 	// would serve the path named "live" rather than "stream", and the server
@@ -209,7 +211,7 @@ func run(c *Config) (runResult, error) {
 	if err != nil {
 		return nilResult, err
 	}
-	mux.Handle(c.HLSPrefix, hlsHandler)
+	mux.Handle(c.HLSPrefix, sec.Middleware(nil, hlsHandler))
 
 	ln, err := transport.NewListener(context.Background(), c.HTTPAddr, nil)
 	if err != nil {

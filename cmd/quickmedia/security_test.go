@@ -1,0 +1,105 @@
+// Copyright 2026 QuickMedia contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yejinlei/quickmedia/kernel/path"
+)
+
+func TestSecurityPolicyIPAndTokens(t *testing.T) {
+	sm := NewSecurityManager(SecurityPolicy{
+		PublishTokens: []string{"pub-secret"},
+		PlayTokens:    []string{"play-secret"},
+		AllowIPs:      []string{"127.0.0.1", "192.168.10.0/24"},
+		DenyIPs:       []string{"192.168.10.99"},
+	})
+
+	// IP checks
+	if !sm.CheckIP("127.0.0.1:12345") {
+		t.Fatal("expected 127.0.0.1 allowed")
+	}
+	if !sm.CheckIP("192.168.10.42:9000") {
+		t.Fatal("expected 192.168.10.42 allowed by CIDR")
+	}
+	if sm.CheckIP("192.168.10.99:9000") {
+		t.Fatal("expected 192.168.10.99 denied by DenyIPs precedence")
+	}
+	if sm.CheckIP("10.0.0.5:8080") {
+		t.Fatal("expected 10.0.0.5 denied (not in AllowIPs)")
+	}
+
+	// Publish & Play token checks
+	if !sm.CheckPublish("127.0.0.1:1234", "pub-secret") {
+		t.Fatal("expected valid publish token allowed")
+	}
+	if sm.CheckPublish("127.0.0.1:1234", "wrong") {
+		t.Fatal("expected wrong publish token denied")
+	}
+	if !sm.CheckPlay("127.0.0.1:1234", "play-secret") {
+		t.Fatal("expected valid play token allowed")
+	}
+	if sm.CheckPlay("127.0.0.1:1234", "") {
+		t.Fatal("expected empty play token denied")
+	}
+
+	st := sm.Stats()
+	if st.IPDenied != 2 || st.PublishDenied != 1 || st.PlayDenied != 1 {
+		t.Fatalf("unexpected stats: %+v", st)
+	}
+}
+
+func TestSecurityAPIHotReloadAndEmbeddedUI(t *testing.T) {
+	mgr := path.NewManager(path.Config{RingSize: 64, Retain: time.Second})
+	defer mgr.Close()
+	sec := NewSecurityManager(SecurityPolicy{})
+
+	ctrl := newControlHandler(mgr, sec, time.Now())
+
+	// PUT /api/v1/security hot-reloads policy
+	body, _ := json.Marshal(SecurityPolicy{
+		PublishTokens: []string{"cam-01"},
+		PlayTokens:    []string{"viewer-01"},
+		AllowIPs:      []string{"127.0.0.1"},
+	})
+	rec := httptest.NewRecorder()
+	ctrl.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/security", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/security status = %d, want 200", rec.Code)
+	}
+
+	// Middleware enforces the hot-reloaded policy immediately
+	protected := sec.Middleware(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/live/test.flv", nil)
+	req.RemoteAddr = "127.0.0.1:5000"
+	rec = httptest.NewRecorder()
+	protected.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("missing token status = %d, want 403", rec.Code)
+	}
+
+	reqOK := httptest.NewRequest(http.MethodGet, "/live/test.flv?token=viewer-01", nil)
+	reqOK.RemoteAddr = "127.0.0.1:5000"
+	rec = httptest.NewRecorder()
+	protected.ServeHTTP(rec, reqOK)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid token status = %d, want 200", rec.Code)
+	}
+
+	// Embedded Web UI at /ui/
+	uiRec := httptest.NewRecorder()
+	newUIHandler().ServeHTTP(uiRec, httptest.NewRequest(http.MethodGet, "/ui/", nil))
+	if uiRec.Code != http.StatusOK || !strings.Contains(uiRec.Body.String(), "QuickMedia") {
+		t.Fatalf("unexpected /ui/ response: code=%d", uiRec.Code)
+	}
+}

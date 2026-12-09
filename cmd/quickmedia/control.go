@@ -14,10 +14,11 @@ import (
 )
 
 // newControlHandler returns an HTTP handler serving:
-//   - GET /api/v1/health  — liveness & uptime JSON
-//   - GET /api/v1/paths   — active paths, subscribers, throughput & drops JSON
-//   - GET /metrics        — Prometheus exposition format
-func newControlHandler(mgr *path.Manager, startedAt time.Time) http.Handler {
+//   - GET /api/v1/health   — liveness & uptime JSON
+//   - GET /api/v1/paths    — active paths, subscribers, throughput & drops JSON
+//   - GET/PUT /api/v1/security — hot-reloadable IP ACL & publish/play auth rules
+//   - GET /metrics         — Prometheus exposition format
+func newControlHandler(mgr *path.Manager, sec *SecurityManager, startedAt time.Time) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +37,10 @@ func newControlHandler(mgr *path.Manager, startedAt time.Time) http.Handler {
 			"paths": mgr.Paths(),
 		})
 	})
+
+	if sec != nil {
+		mux.HandleFunc("/api/v1/security", sec.handleSecurityAPI)
+	}
 
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
@@ -61,6 +66,14 @@ func newControlHandler(mgr *path.Manager, startedAt time.Time) http.Handler {
 			fmt.Fprintf(w, "quickmedia_path_units_read_total{path=%q} %d\n", p.Name, p.UnitsRead)
 			fmt.Fprintf(w, "quickmedia_path_bytes_read_total{path=%q} %d\n", p.Name, p.BytesRead)
 			fmt.Fprintf(w, "quickmedia_path_units_dropped_total{path=%q} %d\n", p.Name, p.UnitsDropped)
+		}
+		if sec != nil {
+			st := sec.Stats()
+			fmt.Fprintf(w, "# HELP quickmedia_security_denied_total Requests denied by security policy.\n")
+			fmt.Fprintf(w, "# TYPE quickmedia_security_denied_total counter\n")
+			fmt.Fprintf(w, "quickmedia_security_denied_total{reason=\"ip\"} %d\n", st.IPDenied)
+			fmt.Fprintf(w, "quickmedia_security_denied_total{reason=\"publish\"} %d\n", st.PublishDenied)
+			fmt.Fprintf(w, "quickmedia_security_denied_total{reason=\"play\"} %d\n", st.PlayDenied)
 		}
 	})
 

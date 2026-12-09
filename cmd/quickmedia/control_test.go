@@ -18,7 +18,7 @@ func TestControlAPIAndPrometheusMetrics(t *testing.T) {
 	mgr := path.NewManager(path.Config{RingSize: 64, Retain: time.Second})
 	defer mgr.Close()
 
-	h := newControlHandler(mgr, time.Now().Add(-5*time.Second))
+	h := newControlHandler(mgr, NewSecurityManager(SecurityPolicy{}), time.Now().Add(-5*time.Second))
 
 	// /api/v1/health
 	rec := httptest.NewRecorder()

@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuickMedia 可观测与管理控制台</title>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --border: #334155;
+      --text: #f1f5f9; --muted: #94a3b8; --accent: #38bdf8;
+      --green: #22c55e; --red: #ef4444; --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); padding: 24px; line-height: 1.5; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; border-bottom: 1px solid var(--border); padding-bottom: 16px; }
+    header h1 { font-size: 20px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--green); display: inline-block; box-shadow: 0 0 8px var(--green); }
+    .actions { display: flex; gap: 10px; align-items: center; }
+    button { background: var(--card); color: var(--text); border: 1px solid var(--border); padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+    button:hover { border-color: var(--accent); color: var(--accent); }
+    button.primary { background: #0284c7; border-color: #0284c7; color: #fff; }
+    button.primary:hover { background: #0369a1; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 24px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .card .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+    .card .value { font-size: 26px; font-weight: 700; margin-top: 6px; }
+    .section { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 20px; }
+    .section h2 { font-size: 15px; margin-bottom: 14px; color: var(--accent); display: flex; justify-content: space-between; align-items: center; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+    .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: rgba(34,197,94,.15); color: var(--green); }
+    .badge.idle { background: rgba(148,163,184,.15); color: var(--muted); }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    textarea { width: 100%; min-height: 76px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-family: monospace; font-size: 12px; resize: vertical; }
+    .hint { font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .toast { position: fixed; bottom: 20px; right: 20px; background: #0284c7; color: #fff; padding: 10px 16px; border-radius: 8px; font-size: 13px; display: none; }
+    pre { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 12px; font-size: 12px; max-height: 260px; overflow: auto; color: #cbd5e1; }
+    canvas { width: 100%; height: 110px; display: block; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1><span class="dot" id="statusDot"></span> QuickMedia 可观测与管理控制台</h1>
+    <div class="actions">
+      <span id="uptimeText" style="font-size:12px;color:var(--muted)">运行时长: -</span>
+      <button onclick="refreshAll()">立即刷新</button>
+      <button onclick="toggleMetrics()">Prometheus 指标</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="card"><div class="label">活跃流 (Paths)</div><div class="value" id="statPaths">0</div></div>
+    <div class="card"><div class="label">总订阅者</div><div class="value" id="statSubs">0</div></div>
+    <div class="card"><div class="label">累计帧数 (Units)</div><div class="value" id="statUnits">0</div></div>
+    <div class="card"><div class="label">累计吞吐 (MB)</div><div class="value" id="statBytes">0.00</div></div>
+    <div class="card"><div class="label">累计丢帧</div><div class="value" id="statDrops" style="color:var(--amber)">0</div></div>
+    <div class="card"><div class="label">安全拦截总数</div><div class="value" id="statDenied" style="color:var(--red)">0</div></div>
+  </div>
+
+  <div class="section">
+    <h2>实时吞吐趋势 (KB/s)</h2>
+    <canvas id="chart" width="900" height="110"></canvas>
+  </div>
+
+  <div class="section">
+    <h2>活跃流与协议出口管理</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>流路径 (Path)</th>
+          <th>状态</th>
+          <th>订阅者</th>
+          <th>已读帧数</th>
+          <th>吞吐</th>
+          <th>丢帧</th>
+          <th>快捷拉流地址</th>
+        </tr>
+      </thead>
+      <tbody id="pathsBody">
+        <tr><td colspan="7" style="color:var(--muted);text-align:center">暂无活跃流</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <h2>
+      <span>安全与访问控制（推拉流鉴权 & IP 限制）</span>
+      <button class="primary" onclick="saveSecurity()">保存并热生效</button>
+    </h2>
+    <div class="form-grid">
+      <div>
+        <label>允许推流 Token / 密钥名单（每行一个，留空表示不限制）</label>
+        <textarea id="pubTokens" placeholder="例如:&#10;studio-cam-01&#10;srt-prod-key"></textarea>
+        <div class="hint">客户端通过 ?token=... 或 Authorization: Bearer ... 携带</div>
+      </div>
+      <div>
+        <label>允许拉流 Token / 密钥名单（每行一个，留空表示不限制）</label>
+        <textarea id="playTokens" placeholder="例如:&#10;viewer-token-1&#10;cdn-edge-key"></textarea>
+        <div class="hint">同时作用于 HTTP-FLV / WS-FLV / HLS / WebRTC WHEP</div>
+      </div>
+      <div>
+        <label>IP 白名单（支持单 IP 或 CIDR，每行一个，留空表示不限制）</label>
+        <textarea id="allowIPs" placeholder="例如:&#10;127.0.0.1&#10;192.168.1.0/24"></textarea>
+        <div class="hint">非空时仅允许白名单内 IP 推流或拉流</div>
+      </div>
+      <div>
+        <label>IP 黑名单（支持单 IP 或 CIDR，每行一个，优先级最高）</label>
+        <textarea id="denyIPs" placeholder="例如:&#10;10.0.0.99&#10;203.0.113.0/24"></textarea>
+        <div class="hint" id="secStatsHint">拦截统计: IP 0 / 推流 0 / 拉流 0</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="metricsBox" style="display:none">
+    <h2>Prometheus 原始指标 (/metrics)</h2>
+    <pre id="metricsPre">加载中...</pre>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let lastBytes = 0, lastTs = 0;
+    const history = Array(40).fill(0);
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.style.display = 'block';
+      setTimeout(() => t.style.display = 'none', 2200);
+    }
+
+    function copyText(txt) {
+      navigator.clipboard.writeText(txt).then(() => showToast('已复制: ' + txt));
+    }
+
+    function linesToArr(id) {
+      return document.getElementById(id).value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    }
+
+    async function loadSecurity() {
+      const res = await fetch('/api/v1/security');
+      if (!res.ok) return;
+      const data = await res.json();
+      const p = data.policy || {};
+      const s = data.stats || {};
+      document.getElementById('pubTokens').value = (p.publish_tokens || []).join('\n');
+      document.getElementById('playTokens').value = (p.play_tokens || []).join('\n');
+      document.getElementById('allowIPs').value = (p.allow_ips || []).join('\n');
+      document.getElementById('denyIPs').value = (p.deny_ips || []).join('\n');
+      updateSecStats(s);
+    }
+
+    function updateSecStats(s) {
+      const total = (s.ip_denied || 0) + (s.publish_denied || 0) + (s.play_denied || 0);
+      document.getElementById('statDenied').textContent = total;
+      document.getElementById('secStatsHint').textContent =
+        `拦截统计: IP ${s.ip_denied || 0} / 推流 ${s.publish_denied || 0} / 拉流 ${s.play_denied || 0}`;
+    }
+
+    async function saveSecurity() {
+      const payload = {
+        publish_tokens: linesToArr('pubTokens'),
+        play_tokens: linesToArr('playTokens'),
+        allow_ips: linesToArr('allowIPs'),
+        deny_ips: linesToArr('denyIPs'),
+      };
+      const res = await fetch('/api/v1/security', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        updateSecStats(data.stats || {});
+        showToast('安全策略已保存并热生效');
+      } else {
+        showToast('保存失败: ' + res.status);
+      }
+    }
+
+    function drawChart() {
+      const c = document.getElementById('chart');
+      const ctx = c.getContext('2d');
+      const w = c.width, h = c.height;
+      ctx.clearRect(0, 0, w, h);
+      const max = Math.max(10, ...history);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      history.forEach((v, i) => {
+        const x = (i / (history.length - 1)) * w;
+        const y = h - 10 - (v / max) * (h - 20);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+
+    async function refreshAll() {
+      try {
+        const [hRes, pRes, sRes] = await Promise.all([
+          fetch('/api/v1/health'),
+          fetch('/api/v1/paths'),
+          fetch('/api/v1/security'),
+        ]);
+        if (hRes.ok) {
+          const h = await hRes.json();
+          document.getElementById('uptimeText').textContent = `运行时长: ${h.uptime_sec}s`;
+        }
+        if (sRes.ok) {
+          const s = await sRes.json();
+          updateSecStats(s.stats || {});
+        }
+        if (pRes.ok) {
+          const p = await pRes.json();
+          const list = p.paths || [];
+          document.getElementById('statPaths').textContent = list.length;
+          let subs = 0, units = 0, bytes = 0, drops = 0;
+          list.forEach(x => {
+            subs += x.Subscribers || 0;
+            units += x.UnitsRead || 0;
+            bytes += x.BytesRead || 0;
+            drops += x.UnitsDropped || 0;
+          });
+          document.getElementById('statSubs').textContent = subs;
+          document.getElementById('statUnits').textContent = units;
+          document.getElementById('statBytes').textContent = (bytes / 1048576).toFixed(2);
+          document.getElementById('statDrops').textContent = drops;
+
+          const now = Date.now();
+          if (lastTs > 0 && now > lastTs) {
+            const kbps = Math.max(0, (bytes - lastBytes) / 1024 / ((now - lastTs) / 1000));
+            history.push(kbps);
+            history.shift();
+            drawChart();
+          }
+          lastBytes = bytes; lastTs = now;
+
+          const tbody = document.getElementById('pathsBody');
+          if (list.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted);text-align:center">暂无活跃流</td></tr>';
+          } else {
+            const origin = location.origin;
+            const wsOrigin = origin.replace(/^http/, 'ws');
+            tbody.innerHTML = list.map(x => `
+              <tr>
+                <td><strong>${x.Name}</strong></td>
+                <td><span class="badge ${x.State === 'idle' ? 'idle' : ''}">${x.State}</span></td>
+                <td>${x.Subscribers}</td>
+                <td>${x.UnitsRead}</td>
+                <td>${(x.BytesRead / 1048576).toFixed(2)} MB</td>
+                <td>${x.UnitsDropped}</td>
+                <td>
+                  <button onclick="copyText('${wsOrigin}/${x.Name}.flv')">WS-FLV</button>
+                  <button onclick="copyText('${origin}/${x.Name}.flv')">FLV</button>
+                  <button onclick="copyText('${origin}/live/${x.Name}/index.m3u8')">HLS</button>
+                  <button onclick="copyText('${origin}/whep?path=${x.Name}')">WHEP</button>
+                </td>
+              </tr>
+            `).join('');
+          }
+        }
+        if (document.getElementById('metricsBox').style.display !== 'none') {
+          const mRes = await fetch('/metrics');
+          if (mRes.ok) document.getElementById('metricsPre').textContent = await mRes.text();
+        }
+      } catch (e) {}
+    }
+
+    function toggleMetrics() {
+      const box = document.getElementById('metricsBox');
+      box.style.display = box.style.display === 'none' ? 'block' : 'none';
+      if (box.style.display === 'block') refreshAll();
+    }
+
+    loadSecurity();
+    refreshAll();
+    setInterval(refreshAll, 2000);
+  </script>
+</body>
+</html>
