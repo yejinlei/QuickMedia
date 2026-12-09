@@ -34,6 +34,7 @@ const (
 	UDPChunkSize = 7 * TSPacketSize
 
 	codecH264 stream.CodecID = "h264"
+	codecH265 stream.CodecID = "h265"
 	codecAAC  stream.CodecID = "aac"
 )
 
@@ -276,6 +277,8 @@ func (d *Demuxer) parsePMT(payload []byte, pusi bool) {
 		switch st {
 		case container.TSStreamTypeH264:
 			d.pids[esPID] = &pesBuf{streamType: st, codec: codecH264, kind: stream.KindVideo}
+		case container.TSStreamTypeH265:
+			d.pids[esPID] = &pesBuf{streamType: st, codec: codecH265, kind: stream.KindVideo}
 		case container.TSStreamTypeAAC:
 			d.pids[esPID] = &pesBuf{streamType: st, codec: codecAAC, kind: stream.KindAudio}
 		}
@@ -492,10 +495,10 @@ func (m *Muxer) WriteUnit(u *stream.Unit) error {
 		esData   []byte
 	)
 	switch u.Codec {
-	case codecH264:
+	case codecH264, codecH265:
 		pid = videoPID
 		streamID = 0xE0
-		// Kernel stores H.264 in AVCC; MPEG-TS requires Annex-B.
+		// Kernel stores H.264/H.265 in AVCC; MPEG-TS requires Annex-B.
 		if ab := container.AnnexB(u.Payload); len(ab) > 0 {
 			esData = ab
 		} else {

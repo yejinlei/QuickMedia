@@ -85,6 +85,8 @@ type Config struct {
 	// NodeID and ClusterPeers enable horizontal multi-node cascade pull.
 	NodeID       string
 	ClusterPeers string
+	// SecurityFile persists IP/Token security policies across restarts.
+	SecurityFile string
 }
 
 // LoadConfig applies the defaults and then the flags. An empty address binds an
@@ -133,6 +135,7 @@ func LoadConfig() *Config {
 	flag.BoolVar(&c.LowLatencyHLS, "llhls", false, "enable Low-Latency HLS (fMP4/CMAF)")
 	flag.StringVar(&c.NodeID, "node-id", "", "unique cluster node ID (auto-generated if empty)")
 	flag.StringVar(&c.ClusterPeers, "cluster-peers", "", "comma-separated peer HTTP addresses (e.g. 10.0.0.2:8080,10.0.0.3:8080)")
+	flag.StringVar(&c.SecurityFile, "security-file", "", "optional JSON file to persist security policies")
 	flag.Parse()
 	return c
 }
@@ -200,13 +203,18 @@ func run(c *Config) (runResult, error) {
 		}
 	}
 	cnode := cluster.NewNode(mgr, cluster.Config{
-		NodeID:   c.NodeID,
-		SelfAddr: c.HTTPAddr,
-		Peers:    peers,
+		NodeID:          c.NodeID,
+		SelfAddr:        c.HTTPAddr,
+		Peers:           peers,
+		IdlePullTimeout: 15 * time.Second,
 	})
 	cnode.Start()
 
 	sec := NewSecurityManager(SecurityPolicy{})
+	if c.SecurityFile != "" {
+		_ = sec.SetPersistFile(c.SecurityFile)
+	}
+	pullMgr := NewPullProxyManager(mgr)
 	flvHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".flv")
 		if p != "" && len(peers) > 0 {
@@ -219,6 +227,7 @@ func run(c *Config) (runResult, error) {
 	ctrlHandler := newControlHandler(mgr, sec, time.Now())
 	clusterHandler := cnode.Handler()
 	mux.Handle("/api/v1/cluster", clusterHandler)
+	mux.HandleFunc("/api/v1/pulls", pullMgr.handlePullsAPI)
 	mux.Handle("/_cluster/", clusterHandler)
 	mux.Handle("/api/v1/", ctrlHandler)
 	mux.Handle("/metrics", ctrlHandler)
@@ -269,6 +278,12 @@ func run(c *Config) (runResult, error) {
 		srtSrv, err = srt.StartServer(context.Background(), mgr, srt.ServerConfig{
 			Addr:    c.SRTAddr,
 			Latency: c.SRTLatency,
+			AuthFunc: func(mode, pathName, remoteAddr, token string) bool {
+				if mode == "publish" {
+					return sec.CheckPublish(remoteAddr, token)
+				}
+				return sec.CheckPlay(remoteAddr, token)
+			},
 		})
 		if err != nil {
 			return nilResult, fmt.Errorf("srt listener: %w", err)
@@ -299,7 +314,7 @@ func run(c *Config) (runResult, error) {
 	if srtSrv != nil {
 		closers = append(closers, func() { _ = srtSrv.Close() })
 	}
-	closers = append(closers, cnode.Close, mgr.Close)
+	closers = append(closers, pullMgr.Close, cnode.Close, mgr.Close)
 
 	return runResult{
 		RTSP:    rtspSrv.Addr(),

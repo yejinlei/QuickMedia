@@ -44,13 +44,14 @@ type NodeInfo struct {
 
 // Config configures a cluster Node.
 type Config struct {
-	NodeID     string
-	SelfAddr   string
-	Peers      []string
-	Heartbeat  time.Duration
-	PeerTTL    time.Duration
-	MaxHops    int
-	HTTPClient *http.Client
+	NodeID          string
+	SelfAddr        string
+	Peers           []string
+	Heartbeat       time.Duration
+	PeerTTL         time.Duration
+	IdlePullTimeout time.Duration
+	MaxHops         int
+	HTTPClient      *http.Client
 }
 
 // Node coordinates stream discovery and on-demand cross-node relay for one
@@ -363,6 +364,15 @@ func (n *Node) hasLocal(pathName string) bool {
 	return false
 }
 
+func (n *Node) subscriberCount(pathName string) int {
+	for _, p := range n.mgr.Paths() {
+		if p.Name == pathName {
+			return p.Subscribers
+		}
+	}
+	return 0
+}
+
 func (n *Node) runCascadePull(origin NodeInfo, pathName string, ready chan<- error) {
 	pullCtx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -419,6 +429,34 @@ func (n *Node) runCascadePull(origin NodeInfo, pathName string, ready chan<- err
 
 	// Signal caller that the stream is now live locally!
 	ready <- nil
+
+	// Idle reaper: if configured, cancel cascade pull when local subscribers
+	// stay at 0 for IdlePullTimeout to free cross-node bandwidth.
+	if n.cfg.IdlePullTimeout > 0 {
+		go func() {
+			t := time.NewTicker(time.Second)
+			defer t.Stop()
+			var idleSince time.Time
+			for {
+				select {
+				case <-pullCtx.Done():
+					return
+				case <-t.C:
+					subs := n.subscriberCount(pathName)
+					if subs == 0 {
+						if idleSince.IsZero() {
+							idleSince = time.Now()
+						} else if time.Since(idleSince) >= n.cfg.IdlePullTimeout {
+							cancel()
+							return
+						}
+					} else {
+						idleSince = time.Time{}
+					}
+				}
+			}
+		}()
+	}
 
 	for {
 		u, err := ReadWireUnit(resp.Body)

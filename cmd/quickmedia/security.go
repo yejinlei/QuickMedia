@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,12 +36,13 @@ type SecurityStats struct {
 // SecurityManager evaluates IP/CIDR and publish/play token rules safely across
 // concurrent requests and supports live updates via the Control API.
 type SecurityManager struct {
-	mu      sync.RWMutex
-	policy  SecurityPolicy
-	pubSet  map[string]struct{}
-	playSet map[string]struct{}
-	allow   []*net.IPNet
-	deny    []*net.IPNet
+	mu       sync.RWMutex
+	policy   SecurityPolicy
+	filePath string
+	pubSet   map[string]struct{}
+	playSet  map[string]struct{}
+	allow    []*net.IPNet
+	deny     []*net.IPNet
 
 	ipDenied      atomic.Int64
 	publishDenied atomic.Int64
@@ -54,7 +56,31 @@ func NewSecurityManager(initial SecurityPolicy) *SecurityManager {
 	return sm
 }
 
-// Update replaces the active security policy atomically.
+// SetPersistFile binds a JSON file path so policy updates survive restarts.
+// If the file already exists, its policy is loaded immediately.
+func (sm *SecurityManager) SetPersistFile(path string) error {
+	if path == "" {
+		return nil
+	}
+	sm.mu.Lock()
+	sm.filePath = path
+	sm.mu.Unlock()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var p SecurityPolicy
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	sm.Update(p)
+	return nil
+}
+
+// Update replaces the active security policy atomically and persists it if configured.
 func (sm *SecurityManager) Update(p SecurityPolicy) {
 	pubSet := make(map[string]struct{}, len(p.PublishTokens))
 	for _, t := range p.PublishTokens {
@@ -77,7 +103,14 @@ func (sm *SecurityManager) Update(p SecurityPolicy) {
 	sm.playSet = playSet
 	sm.allow = allow
 	sm.deny = deny
+	fp := sm.filePath
 	sm.mu.Unlock()
+
+	if fp != "" {
+		if b, err := json.MarshalIndent(p, "", "  "); err == nil {
+			_ = os.WriteFile(fp, b, 0o600)
+		}
+	}
 }
 
 // Policy returns a copy of the current policy.

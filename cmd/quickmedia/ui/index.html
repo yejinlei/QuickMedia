@@ -113,6 +113,25 @@
     </div>
   </div>
 
+  <div class="section" id="previewBox" style="display:none">
+    <h2>
+      <span id="previewTitle">实时预览</span>
+      <button onclick="closePreview()">关闭预览</button>
+    </h2>
+    <video id="previewVideo" controls autoplay muted playsinline style="width:100%;max-height:360px;background:#000;border-radius:8px"></video>
+    <div class="hint" id="previewHint"></div>
+  </div>
+
+  <div class="section">
+    <h2>主动拉流代理管理 (/api/v1/pulls)</h2>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+      <input id="pullPath" placeholder="本地路径 (如 live/remote1)" style="flex:1;min-width:180px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px 10px" />
+      <input id="pullSrc" placeholder="远端源地址 (如 srt://host:9000 或 udp://:5000)" style="flex:2;min-width:260px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:7px 10px" />
+      <button class="primary" onclick="addPull()">添加拉流</button>
+    </div>
+    <div id="pullsList" style="font-size:13px;color:var(--muted)">暂无主动拉流任务</div>
+  </div>
+
   <div class="section">
     <h2>集群节点与跨节点流拓扑 (/api/v1/cluster)</h2>
     <table>
@@ -284,6 +303,7 @@
                 <td>${(x.BytesRead / 1048576).toFixed(2)} MB</td>
                 <td>${x.UnitsDropped}</td>
                 <td>
+                  <button onclick="openPreview('${x.Name}')">预览</button>
                   <button onclick="copyText('${wsOrigin}/${x.Name}.flv')">WS-FLV</button>
                   <button onclick="copyText('${origin}/${x.Name}.flv')">FLV</button>
                   <button onclick="copyText('${origin}/live/${x.Name}/index.m3u8')">HLS</button>
@@ -300,6 +320,49 @@
       } catch (e) {}
     }
 
+    function openPreview(name) {
+      const box = document.getElementById('previewBox');
+      const v = document.getElementById('previewVideo');
+      const url = `${location.origin}/live/${name}/index.m3u8`;
+      document.getElementById('previewTitle').textContent = `实时预览: ${name}`;
+      document.getElementById('previewHint').textContent = `HLS: ${url} | WS-FLV: ${location.origin.replace(/^http/, 'ws')}/${name}.flv`;
+      v.src = url;
+      box.style.display = 'block';
+      box.scrollIntoView({ behavior: 'smooth' });
+    }
+
+    function closePreview() {
+      const v = document.getElementById('previewVideo');
+      v.pause(); v.removeAttribute('src'); v.load();
+      document.getElementById('previewBox').style.display = 'none';
+    }
+
+    async function addPull() {
+      const path = document.getElementById('pullPath').value.trim();
+      const source = document.getElementById('pullSrc').value.trim();
+      if (!path || !source) return showToast('请填写路径和远端源地址');
+      const res = await fetch('/api/v1/pulls', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path, source }),
+      });
+      if (res.ok) { showToast('已添加主动拉流: ' + path); refreshPulls(); }
+    }
+
+    async function delPull(path) {
+      await fetch('/api/v1/pulls?path=' + encodeURIComponent(path), { method: 'DELETE' });
+      showToast('已移除拉流: ' + path);
+      refreshPulls();
+    }
+
+    async function refreshPulls() {
+      const res = await fetch('/api/v1/pulls');
+      if (!res.ok) return;
+      const data = await res.json();
+      const list = data.pulls || [];
+      document.getElementById('pullsList').innerHTML = list.length === 0 ? '暂无主动拉流任务' :
+        list.map(p => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span><strong>${p.path}</strong> ← ${p.source}</span><button onclick="delPull('${p.path}')">停止</button></div>`).join('');
+    }
+
     function toggleMetrics() {
       const box = document.getElementById('metricsBox');
       box.style.display = box.style.display === 'none' ? 'block' : 'none';
@@ -307,6 +370,7 @@
     }
 
     loadSecurity();
+    refreshPulls();
     refreshAll();
     setInterval(refreshAll, 2000);
   </script>

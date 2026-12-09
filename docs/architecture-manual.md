@@ -88,17 +88,20 @@ flowchart LR
 - **Peer Mesh 流目录**：节点间定期通过 `/_cluster/heartbeat` 交换活跃流列表，内置 TTL 租约自动剔除失联节点。
 - **Singleflight 合并回源**：同一路径在边缘节点 B 收到海量并发拉流请求时，仅向源站 A 发起 1 条回源连接，杜绝回源雪崩。
 - **无损二进制线协议**：`/_cluster/pull` 先传输 Track 元数据头，随后流式传输二进制 `Unit`，完整保留编解码参数、关键帧标志与 PTS/DTS。
+- **边缘空闲自动回收**：当边缘节点某回源路径本地订阅者归零且持续超过 `IdlePullTimeout`（默认 `15s`），自动断开对源站的回源连接，释放跨节点带宽。
 - **防环路机制**：请求头携带 `X-QM-Visited` 与 `MaxHops`（默认 3），检测到环路立即返回 `508 Loop Detected`。
 
 ---
 
-## 6. 安全与可观测架构
+## 6. 录像、拉流代理与安全可观测架构
 
-- **热更新安全引擎**（`cmd/quickmedia/security.go`）：基于读写锁 + 原子计数器实现 IP/CIDR 黑白名单与推流/拉流 Token 校验，支持 `PUT /api/v1/security` 运行期零停机更新。
+- **DVR 录像与时移回放**（`container/recorder`）：将内核 `Unit` 持久化为紧凑二进制录像段（`.qmr`），支持按时间戳精准 `Seek` 到关键帧起播。
+- **动态主动拉流代理**（`cmd/quickmedia/pullproxy.go`）：通过 `/api/v1/pulls` 动态管理 SRT Caller 与 UDP MPEG-TS 常驻拉流任务，内置自动重连。
+- **热更新安全引擎**（`cmd/quickmedia/security.go`）：基于读写锁 + 原子计数器实现 IP/CIDR 黑白名单与推流/拉流 Token 校验，统一覆盖 HTTP 出口与 SRT 入口，支持 `PUT /api/v1/security` 热更新与 `-security-file` 持久化落盘。
 - **可观测三件套**：
-  - Control API（`/api/v1/health`、`/api/v1/paths`、`/api/v1/cluster`、`/api/v1/security`）
+  - Control API（`/api/v1/health`、`/api/v1/paths`、`/api/v1/cluster`、`/api/v1/pulls`、`/api/v1/security`）
   - Prometheus（`/metrics`）
-  - 内嵌 Web 控制台（`/ui/`）与 Webhook 生命周期事件（`cmd/quickmedia/hooks.go`）
+  - 内嵌 Web 控制台（`/ui/`，含实时预览播放器）与 Webhook 生命周期事件（`cmd/quickmedia/hooks.go`）
 
 ---
 

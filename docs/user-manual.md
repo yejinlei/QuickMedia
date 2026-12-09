@@ -60,6 +60,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o quickmedia-linux ./cmd/quickme
 | `-heartbeat` | `10s` | 慢消费者超时时间 |
 | `-node-id` | 自动生成 | 集群节点唯一标识 |
 | `-cluster-peers` | 空 | 逗号分隔的集群 Peer HTTP 地址（如 `10.0.0.2:8080,10.0.0.3:8080`） |
+| `-security-file` | 空 | 可选 JSON 文件路径，用于持久化安全策略（重启自动加载） |
 
 ---
 
@@ -128,7 +129,8 @@ QuickMedia 内置零外部依赖的 **Peer Mesh**，只需配置 `-node-id` 与 
 - `GET /api/v1/health`：健康检查与运行时长
 - `GET /api/v1/paths`：当前活跃流与吞吐统计
 - `GET /api/v1/cluster`：集群节点与流目录状态
-- `GET / PUT /api/v1/security`：查询与热更新安全策略
+- `GET / POST / DELETE /api/v1/pulls`：动态管理常驻主动拉流代理（SRT Caller / UDP MPEG-TS，支持断线自动重连）
+- `GET / PUT /api/v1/security`：查询与热更新安全策略（统一作用于 HTTP-FLV / WS-FLV / HLS / SRT，配置 `-security-file` 可持久化落盘）
 - `GET /metrics`：标准 Prometheus 指标（含活跃流、订阅者、吞吐、丢帧、安全拦截、Goroutine 数）
 
 ### 5.3 安全策略示例（API 热更新）

@@ -67,17 +67,31 @@ type ServerConfig struct {
 	Addr       string
 	Latency    time.Duration
 	Passphrase string
+	// AuthFunc optionally validates incoming SRT publish/play connections.
+	// Return false to reject the connection with REJ_BADSECRET.
+	AuthFunc func(mode, pathName, remoteAddr, token string) bool
+}
+
+// Stats reports live SRT transport telemetry.
+type Stats struct {
+	ActiveSessions int64 `json:"active_sessions"`
+	Rejected       int64 `json:"rejected"`
 }
 
 // Server accepts SRT publish and play connections and bridges them to a kernel
 // path.Manager via MPEG-TS.
 type Server struct {
-	mgr    *path.Manager
-	ln     gosrt.Listener
-	addr   string
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	mgr      *path.Manager
+	ln       gosrt.Listener
+	addr     string
+	authFunc func(mode, pathName, remoteAddr, token string) bool
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+
+	mu       sync.Mutex
+	active   int64
+	rejected int64
 }
 
 // StartServer binds an SRT listener and starts accepting connections.
@@ -97,15 +111,23 @@ func StartServer(ctx context.Context, mgr *path.Manager, cfg ServerConfig) (*Ser
 	}
 	sctx, cancel := context.WithCancel(ctx)
 	s := &Server{
-		mgr:    mgr,
-		ln:     ln,
-		addr:   ln.Addr().String(),
-		ctx:    sctx,
-		cancel: cancel,
+		mgr:      mgr,
+		ln:       ln,
+		addr:     ln.Addr().String(),
+		authFunc: cfg.AuthFunc,
+		ctx:      sctx,
+		cancel:   cancel,
 	}
 	s.wg.Add(1)
 	go s.acceptLoop()
 	return s, nil
+}
+
+// Stats returns live SRT session counters.
+func (s *Server) Stats() Stats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Stats{ActiveSessions: s.active, Rejected: s.rejected}
 }
 
 // Addr returns the bound UDP address of the SRT listener.
@@ -131,6 +153,16 @@ func (s *Server) acceptLoop() {
 		}
 		mode, pathName := parseStreamID(req.StreamId())
 		if pathName == "" {
+			s.mu.Lock()
+			s.rejected++
+			s.mu.Unlock()
+			req.Reject(gosrt.REJ_BADSECRET)
+			continue
+		}
+		if s.authFunc != nil && !s.authFunc(mode, pathName, req.RemoteAddr().String(), extractSRTToken(req.StreamId())) {
+			s.mu.Lock()
+			s.rejected++
+			s.mu.Unlock()
 			req.Reject(gosrt.REJ_BADSECRET)
 			continue
 		}
@@ -138,10 +170,18 @@ func (s *Server) acceptLoop() {
 		if err != nil {
 			continue
 		}
+		s.mu.Lock()
+		s.active++
+		s.mu.Unlock()
 		s.wg.Add(1)
 		go func(c gosrt.Conn, m, p string) {
 			defer s.wg.Done()
-			defer c.Close()
+			defer func() {
+				s.mu.Lock()
+				s.active--
+				s.mu.Unlock()
+				c.Close()
+			}()
 			if m == "publish" {
 				s.handlePublish(c, p)
 			} else {
@@ -206,6 +246,49 @@ func (s *Server) handlePlay(conn gosrt.Conn, pathName string) {
 		Remote:           conn.RemoteAddr().String(),
 		SubscribeTimeout: 5 * time.Second,
 	})
+}
+
+// extractSRTToken extracts an optional token from SRT streamid
+// (e.g. "#!::r=live/a,m=publish,t=secret" or "publish:live/a?token=secret").
+func extractSRTToken(sid string) string {
+	if strings.HasPrefix(sid, "#!::") {
+		for _, part := range strings.Split(strings.TrimPrefix(sid, "#!::"), ",") {
+			kv := strings.SplitN(part, "=", 2)
+			if len(kv) == 2 && (kv[0] == "t" || kv[0] == "token") {
+				return strings.TrimSpace(kv[1])
+			}
+		}
+	}
+	if idx := strings.Index(sid, "token="); idx >= 0 {
+		tok := sid[idx+len("token="):]
+		if amp := strings.IndexByte(tok, '&'); amp >= 0 {
+			tok = tok[:amp]
+		}
+		return strings.TrimSpace(tok)
+	}
+	return ""
+}
+
+// DialPull connects as an SRT Caller to remoteAddr and ingests its MPEG-TS
+// stream into mgr under localPath until ctx is cancelled.
+func DialPull(ctx context.Context, mgr *path.Manager, remoteAddr, streamID, localPath string, latency time.Duration) error {
+	cfg := gosrt.DefaultConfig()
+	cfg.StreamId = streamID
+	if latency > 0 {
+		cfg.Latency = latency
+	}
+	conn, err := gosrt.Dial("srt", remoteAddr, cfg)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	go func() {
+		<-ctx.Done()
+		conn.Close()
+	}()
+	s := &Server{mgr: mgr, ctx: ctx}
+	s.handlePublish(conn, localPath)
+	return nil
 }
 
 // parseStreamID supports both simple ("publish:live/a", "read:live/a") and
