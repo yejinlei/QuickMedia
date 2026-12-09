@@ -5,6 +5,7 @@ package h264
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
 	"github.com/yejinlei/quickmedia/container"
@@ -105,11 +106,17 @@ func TestRTPSingleNALRoundTrip(t *testing.T) {
 
 	// The marker bit is what tells the unpacker a bare NAL is complete. With it
 	// absent the unpacker has no other way to know the access unit ended, so it
-	// must return nothing; asserting both directions pins the contract.
+	// must return nothing; asserting both directions pins the contract. A fresh
+	// unpacker is used for the marked packet, because the first call already
+	// appended the NAL to the access unit being accumulated.
 	if u, err := up.Unpack(payloads[0], 7, 300, false); err != nil || u != nil {
 		t.Fatalf("unpack without marker: unit=%v err=%v, want nil,nil", u, err)
 	}
-	got, err := up.Unpack(payloads[0], 7, 300, true)
+	up2, err := newRTPUnpacker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := up2.Unpack(payloads[0], 7, 300, true)
 	if err != nil {
 		t.Fatalf("unpack: %v", err)
 	}
@@ -200,6 +207,149 @@ func TestRTPFragmentationRoundTrip(t *testing.T) {
 	if !container.IsVideoKey(unit) {
 		t.Fatal("a reassembled IDR must be reported as key")
 	}
+}
+
+// TestRTPFragmentationStartBitOnFirstOnly covers a NAL large enough to split
+// into three or more fragments.
+//
+// Two fragments cannot expose the failure: with only a first and a last
+// fragment, setting the start bit on every non-last fragment and setting it on
+// the first fragment produce the same packetization. The bug appears from the
+// third fragment onward, where a middle fragment carrying S=1 makes the
+// receiver discard everything reassembled so far. That is a one-payload
+// truncation of every large picture, which decodes as a frame with a hole in it
+// rather than as an error.
+func TestRTPFragmentationStartBitOnFirstOnly(t *testing.T) {
+	// Over 4x the payload budget: at least four fragments.
+	original := pad(SyntheticPicture(true), maxPayload*4+500)
+	au := container.EncodeAU([][]byte{original})
+
+	p, _ := newRTPPacker()
+	up, _ := newRTPUnpacker()
+
+	payloads, _, _ := p.Pack(unitOf(au, 1), 50, 45000)
+	if len(payloads) < 4 {
+		t.Fatalf("payloads = %d, want >= 4 (this test needs a middle fragment)", len(payloads))
+	}
+	for i, pl := range payloads {
+		fuh := pl[1]
+		wantStart := i == 0
+		wantEnd := i == len(payloads)-1
+		if gotStart := (fuh>>7)&1 == 1; gotStart != wantStart {
+			t.Fatalf("fragment %d start bit = %v, want %v", i, gotStart, wantStart)
+		}
+		if gotEnd := (fuh>>6)&1 == 1; gotEnd != wantEnd {
+			t.Fatalf("fragment %d end bit = %v, want %v", i, gotEnd, wantEnd)
+		}
+	}
+
+	unit, err := unpackAll(up, payloads, 50, 45000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unit == nil {
+		t.Fatal("fragmentation produced no unit")
+	}
+	if !bytes.Equal(unit.Payload, au) {
+		t.Fatalf("reassembled length = %d, want %d (a middle fragment carrying the start bit truncates the NAL)",
+			len(unit.Payload), len(au))
+	}
+	nals := container.ParseAU(unit.Payload)
+	if len(nals) != 1 || !bytes.Equal(nals[0].Data, original) {
+		t.Fatal("reassembled NAL does not match the original")
+	}
+}
+
+// TestRTPMultiSliceAccessUnit is the shape a real encoder produces for one
+// picture: an access unit that is several slices, several of them fragmented.
+//
+// An access unit is a group of NALs delivered as one picture, and the marker
+// bit marks the end of the group rather than of a NAL. Packing each slice as
+// its own access unit, or emitting one unit per reassembled NAL, splits one
+// picture into a run of partial ones. Every container writer downstream then
+// has to mux a stream of frames that are not frames.
+func TestRTPMultiSliceAccessUnit(t *testing.T) {
+	slices := [][]byte{
+		pad(SyntheticPicture(true), maxPayload*3), // fragments
+		pad(SyntheticPicture(true), maxPayload*2), // fragments
+		pad(SyntheticPicture(false), 600),         // fits
+		pad(SyntheticPicture(true), maxPayload*5), // fragments
+	}
+	au := container.EncodeAU(append([][]byte{{0x09}, SyntheticSPS(), SyntheticPPS()}, slices...))
+
+	p, _ := newRTPPacker()
+	up, _ := newRTPUnpacker()
+
+	payloads, seq, ts := p.Pack(unitOf(au, 1), 500, 90000)
+	if len(payloads) < 10 {
+		t.Fatalf("payloads = %d, want >= 10", len(payloads))
+	}
+	if seq != 500+uint16(len(payloads)) {
+		t.Fatalf("seq = %d, want %d", seq, 500+uint16(len(payloads)))
+	}
+
+	unit, err := unpackAll(up, payloads, 500, ts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unit == nil {
+		t.Fatal("the access unit was not emitted")
+	}
+	wantNals := len(slices) + 3
+	if got := len(container.ParseAU(unit.Payload)); got != wantNals {
+		t.Fatalf("nals = %d, want %d", got, wantNals)
+	}
+	if !bytes.Equal(unit.Payload, au) {
+		t.Fatalf("access unit mismatch: got %d bytes, want %d bytes", len(unit.Payload), len(au))
+	}
+	if !container.IsVideoKey(unit) {
+		t.Fatal("an access unit containing an IDR must be reported as key")
+	}
+}
+
+// TestRTPMarkerEndsTheAccessUnitOnly checks that the marker bit, and not the
+// end of a NAL, is what completes an access unit. A picture whose first slice
+// is a bare NAL must not be emitted at that point.
+func TestRTPMarkerEndsTheAccessUnitOnly(t *testing.T) {
+	au := container.EncodeAU([][]byte{
+		pad(SyntheticPicture(false), 500),
+		pad(SyntheticPicture(true), maxPayload*2),
+	})
+	p, _ := newRTPPacker()
+	up, _ := newRTPUnpacker()
+
+	payloads, _, ts := p.Pack(unitOf(au, 1), 50, 90000)
+	for i, pl := range payloads {
+		unit, err := up.Unpack(pl, uint16(50+i), ts, i == len(payloads)-1)
+		if err != nil {
+			t.Fatalf("unpack %d: %v", i, err)
+		}
+		if unit != nil && i < len(payloads)-1 {
+			t.Fatalf("access unit emitted at fragment %d of %d", i, len(payloads)-1)
+		}
+		if unit == nil && i == len(payloads)-1 {
+			t.Fatal("access unit was not emitted at the end of the access unit")
+		}
+	}
+}
+
+// unpackAll feeds a whole packetization into one unpacker and returns the unit
+// it yields.
+func unpackAll(up unpacker, payloads [][]byte, seq uint16, ts uint32) (*stream.Unit, error) {
+	var unit *stream.Unit
+	for i, pl := range payloads {
+		u, err := up.Unpack(pl, seq+uint16(i), ts, i == len(payloads)-1)
+		if err != nil {
+			return nil, err
+		}
+		if u != nil {
+			if unit != nil {
+				return nil, fmt.Errorf("more than one unit emitted (got %d)", i+1)
+			}
+			unit = u
+		}
+	}
+	return unit, nil
 }
 
 // TestRTPRejectsGarbage pins the unpacker's refusal behaviour, because a

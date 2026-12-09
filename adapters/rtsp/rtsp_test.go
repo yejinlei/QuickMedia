@@ -704,10 +704,10 @@ func TestRTSPPublishTLS(t *testing.T) {
 
 	tcp := gortsplib.ProtocolTCP
 	tc := &gortsplib.Client{
-		Scheme:     "rtsps",
-		Host:       addr,
-		Protocol:   &tcp,
-		UserAgent:  "quickmedia-test",
+		Scheme:    "rtsps",
+		Host:      addr,
+		Protocol:  &tcp,
+		UserAgent: "quickmedia-test",
 		TLSConfig: testtls.InsecureClient(),
 	}
 	if err := tc.StartRecording("rtsps://"+addr+"/"+pathName, sdp); err != nil {

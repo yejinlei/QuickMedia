@@ -19,9 +19,9 @@ import (
 // 25 fps yuv420p source at level 3.0, each as one Annex-B NAL. They are
 // verified by ffprobe frame order, not by the flags they were asked for:
 //
-//     ffmpeg -f lavfi -i testsrc=size=128x96:rate=25 -t 2 -pix_fmt yuv420p \
-//            -profile:v baseline -bf 0      -c:v libx264 -level:v 30 \
-//            -g 250 -keyint_min 250 -sc_threshold 0 ...
+//	ffmpeg -f lavfi -i testsrc=size=128x96:rate=25 -t 2 -pix_fmt yuv420p \
+//	       -profile:v baseline -bf 0      -c:v libx264 -level:v 30 \
+//	       -g 250 -keyint_min 250 -sc_threshold 0 ...
 //
 // The parser is tested against what an encoder actually emits rather than a
 // hand-assembled parameter set, because emulation prevention only shows up in

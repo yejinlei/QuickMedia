@@ -13,10 +13,13 @@ import (
 
 // TestFLVVideoTagRoundTrip pins the AVC coded-frame layout.
 //
-// The layout is frame_type | packet_type | composition_offset(3) |
-// AVCC length(4) | access unit. Every byte of the header is load-bearing:
-// the length prefix is what ffmpeg's h264_mp4toannexb expects, and dropping
-// it turns one access unit into one giant malformed NAL that renders nothing.
+// The layout is frame_type | packet_type | composition_offset(3) | access unit,
+// and nothing else. Every byte of the header is load-bearing: the offset is
+// where a decoder lines the picture up, and the access unit starts the very
+// byte after it, each NAL already carrying its own 32-bit length. Writing a
+// length for the whole unit, which this did, makes the first NAL read as 6 KB
+// of data starting with a zero NAL type, so a player prints "missing picture in
+// access unit" for the whole stream while the tag still looks well formed.
 func TestFLVVideoTagRoundTrip(t *testing.T) {
 	sps := []byte{0x67, 0x64, 0x00, 0x1e, 0xac, 0x23, 0xd1, 0x00}
 	pps := []byte{0x68, 0xee, 0x3c, 0x80}
@@ -41,8 +44,15 @@ func TestFLVVideoTagRoundTrip(t *testing.T) {
 	}
 	body := frames[0].Data
 
-	if body[0] != 0x17 || body[1] != flvPacketCoded {
-		t.Fatalf("header = %02x %02x, want 17 %02x", body[0], body[1], flvPacketCoded)
+	// PTS is 200 ms ahead of DTS, so the composition offset is 0xC8 and the
+	// access unit starts at byte five. Pinning the header byte for byte is what
+	// keeps the extra four-byte unit length from coming back.
+	if want := []byte{0x17, flvPacketCoded, 0x00, 0x00, 0xC8}; !bytes.Equal(body[:flvVideoHeader], want) {
+		t.Fatalf("header = % x\nwant       % x", body[:flvVideoHeader], want)
+	}
+	if !bytes.Equal(body[flvVideoHeader:], au) {
+		t.Fatalf("the access unit is not the tail of the tag:\n got % x\nwant % x",
+			body[flvVideoHeader:], au)
 	}
 
 	payload, ok := ParseTagBody(body)
@@ -109,19 +119,21 @@ func TestFLVAVCSetupTagRoundTrip(t *testing.T) {
 	}
 	body := f.Data
 
-	// ffmpeg writes 0x17 0x00 then the 3-byte composition offset and the
-	// SPS length before the SPS, which is why the SPS starts at index 9 and
-	// the PPS length is at 17.
-	wantHead := []byte{0x17, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08}
-	if !bytes.Equal(body[:9], wantHead) {
-		t.Fatalf("head mismatch:\n got % x\nwant % x", body[:9], wantHead)
+	// The golden bytes are ffmpeg's own output for this SPS and PPS, captured
+	// with -c:v libx264 -f flv: the record is configVersion 1, the three
+	// profile bytes copied out of the SPS, 0xFF for 32-bit NAL lengths and 0xE1
+	// for one SPS, then the SPS and PPS with 16-bit lengths. Comparing the whole
+	// body rather than individual offsets is what pins the record's shape.
+	want := []byte{
+		0x17, 0x00, 0, 0, 0,
+		0x01, 0x64, 0x00, 0x1e, 0xFF, 0xE1,
+		0x00, 0x08,
 	}
-	wantPpsLen := []byte{0x00, 0x00, 0x00, 0x04}
-	if !bytes.Equal(body[17:21], wantPpsLen) {
-		t.Fatalf("pps length mismatch:\n got % x\nwant % x", body[17:21], wantPpsLen)
-	}
-	if !bytes.Equal(body[9:9+len(sps)], sps) || !bytes.Equal(body[21:], pps) {
-		t.Fatalf("config record = % x, want SPS then PPS", body)
+	want = append(want, sps...)
+	want = append(want, 0x01, 0x00, 0x04)
+	want = append(want, pps...)
+	if !bytes.Equal(body, want) {
+		t.Fatalf("config record:\n got % x\nwant % x", body, want)
 	}
 
 	gotSps, gotPps, ok := ParseAVCSetupTag(body)
@@ -135,6 +147,16 @@ func TestFLVAVCSetupTagRoundTrip(t *testing.T) {
 	// A coded frame must not parse as a config record.
 	if _, _, ok := ParseAVCSetupTag([]byte{0x17, flvPacketCoded, 0, 0, 0}); ok {
 		t.Fatal("coded frame misread as a decoder configuration record")
+	}
+
+	// The shape this record used to be emitted as: an AVCC payload straight
+	// after the header. Its configVersion reads 0, which is the byte that
+	// separates the two, so a parser that skipped the check reads AVCC
+	// lengths and derives a 2.7 megabyte extradata size from a 42 byte tag.
+	avcc := []byte{0x17, flvPacketSetup, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE1, 0, 0x19}
+	avcc = append(avcc, sps...)
+	if _, _, ok := ParseAVCSetupTag(avcc); ok {
+		t.Fatal("an AVCC-shaped payload parsed as a decoder configuration record")
 	}
 }
 
@@ -197,25 +219,27 @@ func TestFLVTagFramingRoundTrip(t *testing.T) {
 	body := []byte{0x17, flvPacketCoded, 0, 0, 0, 0, 0, 0, 0x02, 0x65, 0x12}
 	tag := EncodeTag(flvTagVideo, 30000, uint32(len(body)), body)
 
-	// Header + body + PreviousTagSize.
+	// The spec fixes the header at type(1) | size(3) | timestamp(3) |
+	// timestampExt(1) | streamID(3), which is why the body sits twelve bytes
+	// in. Comparing the raw bytes pins the field widths and their endianness
+	// together: before this these fields came out in host order, so on a
+	// little-endian host an 11-byte body announced itself as 0x000B00 and a
+	// 30000ms timestamp as 0x00307500. ffmpeg recovered regardless, which is
+	// what hid the defect; ffprobe still derived a two megabyte extradata from
+	// the bogus size and refused the stream.
 	if want := 11 + len(body) + 4; len(tag) != want {
 		t.Fatalf("tag length = %d, want %d", len(tag), want)
 	}
-	if tag[0] != flvTagVideo {
-		t.Fatalf("type byte = 0x%02x, want 0x%02x", tag[0], flvTagVideo)
-	}
-	if got := uint32(tag[1]) | uint32(tag[2])<<8 | uint32(tag[3])<<16; got != uint32(len(body)) {
-		t.Fatalf("size field = %d, want %d", got, len(body))
-	}
-	if got := uint32(tag[4]) | uint32(tag[5])<<8 | uint32(tag[6])<<16 | uint32(tag[7])<<24; got != 30000 {
-		t.Fatalf("timestamp field = %d, want 30000", got)
+	head := []byte{flvTagVideo, 0x00, 0x00, byte(len(body)), 0x00, 0x75, 0x30, 0x00, 0, 0, 0}
+	if !bytes.Equal(tag[:11], head) {
+		t.Fatalf("tag header = % x\nwant       % x", tag[:11], head)
 	}
 
-	// PreviousTagSize is the last four bytes: header + body, little-endian.
-	// All four bytes matter because skipping the high byte silently desyncs the
-	// stream the moment two tags are written.
+	// PreviousTagSize is the last four bytes: header + body, big-endian, all
+	// four bytes written. Skipping the high byte silently desyncs the stream
+	// the moment a second tag is written.
 	off := 11 + len(body)
-	if got := uint32(tag[off]) | uint32(tag[off+1])<<8 | uint32(tag[off+2])<<16 | uint32(tag[off+3])<<24; got != uint32(len(body))+11 {
+	if got := uint32(tag[off])<<24 | uint32(tag[off+1])<<16 | uint32(tag[off+2])<<8 | uint32(tag[off+3]); got != uint32(len(body))+11 {
 		t.Fatalf("previous tag size = %d, want %d", got, len(body)+11)
 	}
 	if len(tag) != off+4 {
@@ -252,11 +276,107 @@ func TestFLVTagFramingRoundTrip(t *testing.T) {
 	}
 }
 
+// TestFLVSplitPacketTypes pins the AVCPacketType of every piece of a split
+// access unit.
+//
+// This is the split case that a live stream actually hits: at 1200 kb/s a key
+// frame is several tens of kilobytes, so every key frame is split. The packet
+// type is the only signal that tells a decoder the pieces belong to one
+// picture, and writing flvPacketCoded on all of them makes each piece read as a
+// complete frame. The observable symptom is one decodable picture followed by
+// one "Invalid NAL unit size" error per tail piece, which a tag-level parse
+// never sees because every tag is individually well formed.
+func TestFLVSplitPacketTypes(t *testing.T) {
+	entry := func(n int) []byte {
+		out := make([]byte, 4+n)
+		out[0], out[1], out[2], out[3] = byte(n>>24), byte(n>>16), byte(n>>8), byte(n)
+		out[4] = 0x65 // an IDR slice, so the split unit is a key frame
+		for i := 5; i < len(out); i++ {
+			out[i] = 0xab
+		}
+		return out
+	}
+	// Each NAL fits a tag on its own and two do not, so three NALs need three
+	// tags: the only shape with a middle piece, where start and end alone cannot
+	// expose a mis-set intermediate.
+	one := flvMaxTagSize - flvVideoHeader - 8
+	big := append(append(entry(one), entry(one)...), entry(one)...)
+	w := NewFLVWriterAt(time.Time{})
+	u := &stream.Unit{Kind: stream.KindVideo, Payload: big, PTS: time.Unix(1, 0), DTS: time.Unix(1, 0)}
+	u.Retain()
+	defer u.Release()
+
+	frames, err := w.Pack(u)
+	if err != nil {
+		t.Fatalf("pack: %v", err)
+	}
+	if len(frames) != 3 {
+		t.Fatalf("got %d pieces, want 3", len(frames))
+	}
+
+	want := []byte{flvPacketStart, flvPacketMid, flvPacketEnd}
+	for i, f := range frames {
+		if got := f.Data[1]; got != want[i] {
+			t.Fatalf("piece %d packet type = 0x%02x, want 0x%02x", i, got, want[i])
+		}
+	}
+
+	// The pieces are one picture, so they all carry its key flag. A decoder
+	// reads the flag only off the first piece, which is why the first one is
+	// asserted against the source rather than against itself.
+	if !frames[0].Key || !frames[1].Key || !frames[2].Key {
+		t.Fatalf("key flags = %v %v %v, want all true", frames[0].Key, frames[1].Key, frames[2].Key)
+	}
+
+	// Every piece must still hold whole NAL units, and the concatenation must be
+	// the unit that went in. Accepting the split packet types here is also what
+	// keeps a future change from re-adding them to the writer without teaching
+	// the reader.
+	var roundtrip []byte
+	for i, f := range frames {
+		p, ok := ParseTagBody(f.Data)
+		if !ok {
+			t.Fatalf("piece %d did not parse: % x", i, f.Data[:flvVideoHeader+4])
+		}
+		roundtrip = append(roundtrip, p...)
+	}
+	if !bytes.Equal(roundtrip, big) {
+		t.Fatalf("reassembled %d bytes, want %d", len(roundtrip), len(big))
+	}
+}
+
+// TestFLVParseRejectsNonCodeDPacket checks that a configuration record is not
+// read as a picture.
+func TestFLVParseRejectsNonCodeDPacket(t *testing.T) {
+	if _, ok := ParseTagBody([]byte{0x17, flvPacketSetup, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5}); ok {
+		t.Fatal("a decoder configuration record parsed as a picture")
+	}
+	// A reserved packet type is as far outside the defined range as the field
+	// allows, and treating it as media would be wrong for the same reason.
+	if _, ok := ParseTagBody([]byte{0x17, 0x0F, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5}); ok {
+		t.Fatal("a reserved packet type parsed as a picture")
+	}
+}
+
 // TestFLVSplitOversizeUnit checks that an access unit larger than one tag is
 // split without corrupting the bytes, which is the case a high-bitrate key
 // frame falls into.
 func TestFLVSplitOversizeUnit(t *testing.T) {
-	big := bytes.Repeat([]byte{0x80}, flvMaxTagSize+500)
+	// entry builds one AVCC length-prefixed NAL: a 32-bit big-endian length
+	// followed by a non-IDR slice. The split must fall between these, because a
+	// cut inside one leaves the next tag holding a length that describes bytes
+	// it does not contain.
+	entry := func(n int) []byte {
+		out := make([]byte, 4+n)
+		out[0], out[1], out[2], out[3] = byte(n>>24), byte(n>>16), byte(n>>8), byte(n)
+		for i := 4; i < len(out); i++ {
+			out[i] = 0x61
+		}
+		return out
+	}
+	// Each NAL fits a tag on its own, so the unit needs exactly two.
+	one := flvMaxTagSize - flvVideoHeader - 8
+	big := append(entry(one), entry(one)...)
 	w := NewFLVWriterAt(time.Time{})
 	u := &stream.Unit{Kind: stream.KindVideo, Payload: big, PTS: time.Unix(1, 0), DTS: time.Unix(1, 0)}
 	u.Retain()
@@ -270,14 +390,31 @@ func TestFLVSplitOversizeUnit(t *testing.T) {
 		t.Fatalf("got %d frames, want at least 2", len(frames))
 	}
 	var roundtrip []byte
-	for _, f := range frames {
+	for i, f := range frames {
 		p, ok := ParseTagBody(f.Data)
 		if !ok {
-			t.Fatalf("split frame %d did not parse: % x", len(roundtrip), f.Data[:8])
+			t.Fatalf("split frame %d did not parse: % x", i, f.Data[:flvVideoHeader+4])
 		}
 		roundtrip = append(roundtrip, p...)
 	}
 	if !bytes.Equal(roundtrip, big) {
 		t.Fatalf("split output = %d bytes, want %d", len(roundtrip), len(big))
+	}
+
+	// A single NAL over the tag limit cannot be split at all. It is dropped
+	// rather than emitted as a truncated unit, which a decoder would discard
+	// and which would report as a key frame that renders nothing.
+	huge := &stream.Unit{
+		Kind: stream.KindVideo, Payload: entry(flvMaxTagSize * 2),
+		PTS: time.Unix(1, 0), DTS: time.Unix(1, 0),
+	}
+	huge.Retain()
+	defer huge.Release()
+	frames, err = w.Pack(huge)
+	if err != nil {
+		t.Fatalf("pack: %v", err)
+	}
+	if len(frames) != 0 {
+		t.Fatalf("an unsplittable unit produced %d tags, want 0", len(frames))
 	}
 }

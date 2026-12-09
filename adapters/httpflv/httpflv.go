@@ -33,6 +33,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/yejinlei/quickmedia/adapters"
 	"github.com/yejinlei/quickmedia/container"
 	"github.com/yejinlei/quickmedia/container/aac"
@@ -80,11 +82,15 @@ type Server struct{ mgr *path.Manager }
 // terminator, which is the same constraint the kernel places on L1.
 func NewServer(m *path.Manager) http.Handler { return &Server{mgr: m} }
 
-// ServeHTTP runs one live FLV request.
+// ServeHTTP runs one live HTTP-FLV or WS-FLV request.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), flvSuffix)
 	if name == "" {
 		http.Error(w, "bad path", http.StatusBadRequest)
+		return
+	}
+	if websocket.IsWebSocketUpgrade(r) {
+		s.serveWS(w, r, name)
 		return
 	}
 	ad := &Adapter{
@@ -94,16 +100,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// away cancels it, and Subscribe and ReadUnit both observe it.
 		ctx: r.Context(),
 	}
-	if _, err := s.mgr.Play(r.Context(), ad, registry.SrcRequest{
-		Path:   name,
-		Query:  r.URL.RawQuery,
-		Remote: r.RemoteAddr,
-		// Zero means wait for the request context, the right bound for a client
-		// that connects before its source is published: it keeps waiting until
-		// it gives up rather than learning the path is empty.
-		SubscribeTimeout: 0,
-	}); err != nil {
+	if _, err := s.mgr.Play(r.Context(), ad, newPlayRequest(name, r)); err != nil {
 		http.Error(w, fmt.Sprintf("stream unavailable: %v", err), http.StatusNotFound)
+	}
+}
+
+func newPlayRequest(name string, r *http.Request) registry.SrcRequest {
+	return registry.SrcRequest{
+		Path:             name,
+		Query:            r.URL.RawQuery,
+		Remote:           r.RemoteAddr,
+		SubscribeTimeout: 0,
 	}
 }
 

@@ -38,15 +38,30 @@ const flvFrameKey byte = 0x10
 // flvFrameInter is frame_type 2, an inter frame.
 const flvFrameInter byte = 0x20
 
-// AVC packet type in the second byte: 0 is a decoder configuration record, 1
-// is a coded frame.
+// AVC packet type in the second byte.
 const (
+	// flvPacketSetup marks an AVC decoder configuration record.
 	flvPacketSetup byte = 0x00
+	// flvPacketCoded marks a whole access unit. It is the only value a stream
+	// that never splits may use.
 	flvPacketCoded byte = 0x01
+	// The remaining three label pieces of one access unit split across tags. A
+	// decoder groups pieces into a picture by reading these, so a piece written
+	// as flvPacketCoded is taken to be a frame in its own right and the tail of
+	// a picture is decoded as if it were the whole of one.
+	flvPacketStart byte = 0x02
+	flvPacketMid   byte = 0x03
+	flvPacketEnd   byte = 0x04
 )
 
 // flvMaxTagSize is the largest tag body allowed.
 const flvMaxTagSize = 16383
+
+// flvVideoHeader is the AVC frame header: frame type and codec id, the packet
+// type, and the composition offset. Everything after it is access unit data,
+// which is why a split tag keeps its own five-byte header rather than sharing
+// one across the pieces.
+const flvVideoHeader = 5
 
 // flvTimeOffset is 30 s in milliseconds, applied so a stream that joins
 // mid-live does not report a huge offset and so the timestamp is well within
@@ -85,9 +100,15 @@ func (w *FLVWriter) Pack(u *stream.Unit) ([]registry.Frame, error) {
 	return []registry.Frame{w.videoTag(u)}, nil
 }
 
-// videoTag builds one video tag body.
+// videoTag builds one video tag body carrying a complete access unit.
 func (w *FLVWriter) videoTag(u *stream.Unit) registry.Frame {
-	body := make([]byte, 0, 8+len(u.Payload))
+	return w.videoTagPacket(u, flvPacketCoded)
+}
+
+// videoTagPacket builds one video tag body, with the AVCPacketType chosen by
+// the caller. splitVideo needs its own values for the pieces of a split unit.
+func (w *FLVWriter) videoTagPacket(u *stream.Unit, pkt byte) registry.Frame {
+	body := make([]byte, 0, flvVideoHeader+len(u.Payload))
 
 	// frame_type occupies bits 4..7 and codec_id bits 0..3, so a key frame is
 	// 0x17 and an inter frame 0x27. frame_type is one field rather than two
@@ -99,8 +120,10 @@ func (w *FLVWriter) videoTag(u *stream.Unit) registry.Frame {
 	}
 	body = append(body, head)
 
-	// AVC packet type: coded frames carry the 24-bit composition offset.
-	body = append(body, flvPacketCoded)
+	// AVC packet type: coded frames carry the 24-bit composition offset. Every
+	// piece of a split unit carries it too, which the decoder reads only from
+	// the first; omitting it would not help because the field is not optional.
+	body = append(body, pkt)
 
 	comp := int32(0)
 	if !u.PTS.IsZero() && !u.DTS.IsZero() {
@@ -114,13 +137,14 @@ func (w *FLVWriter) videoTag(u *stream.Unit) registry.Frame {
 	}
 	body = append(body, byte(comp>>16), byte(comp>>8), byte(comp))
 
-	// AVC tags carry the payload as AVCC: a 32-bit big-endian length prefix
-	// followed by the access unit. The length must come after the three
-	// header bytes, in this exact order; ffmpeg's h264_mp4toannexb reverses
-	// it on the way out.
-	body = append(body,
-		byte(len(u.Payload)>>24), byte(len(u.Payload)>>16),
-		byte(len(u.Payload)>>8), byte(len(u.Payload)))
+	// The access unit is the rest of the tag: NAL units, each with its own
+	// 32-bit big-endian length. There is no access-unit length field, which is
+	// what this function used to write. That extra four bytes read as the first
+	// NAL's length and its length bytes read as a NAL header of type 0, so the
+	// whole unit decoded as one bogus NAL and every frame came out as
+	// "missing picture in access unit". ffmpeg's own FLV muxer writes the same
+	// five-byte header and then the length-prefixed NALs, with no length of the
+	// whole unit.
 	body = append(body, u.Payload...)
 
 	return registry.Frame{
@@ -156,19 +180,34 @@ func (w *FLVWriter) audioTag(u *stream.Unit) registry.Frame {
 // never sees it renders nothing, so omitting it is a total failure rather than
 // a degraded one.
 //
-// The body is frame_type 4 (key) | packet_type 0 | composition_offset(3, all
-// zero for a config record) | uint32be len(SPS) | SPS | uint32be len(PPS) | PPS.
-// The length prefixes are the AVCC form of the profile and parameter sets, the
-// same representation the kernel already carries in stream.Unit.Payload.
+// The body is frame_type 4 (key) | packet_type 0 | three zero bytes |
+// configVersion | profile_idc | profile_compatibility | level_idc |
+// lengthSizeMinusOne | numOfSPS | uint16be len(SPS) | SPS | numOfPPS |
+// uint16be len(PPS) | PPS.
+//
+// The three zero bytes are where coded frames keep their composition offset;
+// ffmpeg writes them here too, and the record then starts at index 5. Reading
+// that index as an AVCC length is the failure this function used to have: the
+// record's profile and parameter set lengths are 16 bits, not 32, and the
+// profile bytes come from the SPS, so writing the AVCC form produced a tag
+// ffmpeg read as a 2.7 megabyte extradata and refused, and the three profile
+// fields a decoder wants out of the record were missing entirely.
 func AVCSetupTag(sps, pps []byte) registry.Frame {
-	body := make([]byte, 0, 9+len(sps)+len(pps))
-	body = append(body, flvVideoAVC|flvFrameKey, flvPacketSetup)
-	body = append(body, 0, 0, 0)
-	body = append(body,
-		byte(len(sps)>>24), byte(len(sps)>>16), byte(len(sps)>>8), byte(len(sps)))
+	// The record carries the profile bytes where the SPS keeps them, so they
+	// are copied rather than invented. Byte 0 is the NAL type; bytes 1..3 are
+	// profile_idc, profile_compatibility and level_idc.
+	prof, compat, lev := byte(0), byte(0), byte(0)
+	if len(sps) >= 4 {
+		prof, compat, lev = sps[1], sps[2], sps[3]
+	}
+
+	body := []byte{
+		flvVideoAVC | flvFrameKey, flvPacketSetup, 0, 0, 0,
+		0x01, prof, compat, lev, 0xFF, 0xE1,
+	}
+	body = append(body, byte(len(sps)>>8), byte(len(sps)))
 	body = append(body, sps...)
-	body = append(body,
-		byte(len(pps)>>24), byte(len(pps)>>16), byte(len(pps)>>8), byte(len(pps)))
+	body = append(body, 0x01, byte(len(pps)>>8), byte(len(pps)))
 	body = append(body, pps...)
 	return registry.Frame{Data: body, Key: true, Config: true}
 }
@@ -189,64 +228,118 @@ func AACSequenceTag(asiof []byte) registry.Frame {
 // configuration record. It reports false when the body is a coded frame rather
 // than a config record, which is how a reader distinguishes the two.
 func ParseAVCSetupTag(tagBody []byte) (sps, pps []byte, ok bool) {
-	if len(tagBody) < 8 {
+	// 0x17 0x00 | composition offset(3) | configVersion(5) | profile_idc(6) |
+	// profile_compatibility(7) | level_idc(8) | lengthSizeMinusOne(9) |
+	// numOfSPS(10) | uint16be SPS length(11..)
+	if len(tagBody) < 13 || tagBody[0]&0x0F != flvVideoAVC ||
+		tagBody[1] != flvPacketSetup {
 		return nil, nil, false
 	}
-	if tagBody[0]&0x0F != flvVideoAVC || tagBody[1] != flvPacketSetup {
+	// Each of these must hold one fixed value, and each is a byte an AVCC
+	// payload sitting at the same offset would not have: an AVCC payload reads
+	// configVersion 0, and its length byte lands where lengthSizeMinusOne is.
+	if tagBody[2] != 0 || tagBody[3] != 0 || tagBody[4] != 0 ||
+		tagBody[5] != 0x01 || tagBody[9] != 0xFF || tagBody[10]&0x1F != 1 {
 		return nil, nil, false
 	}
-	return parseAVCC(tagBody[5:])
+	var rest []byte
+	sps, rest, ok = readLen16(tagBody[11:])
+	if !ok || len(rest) < 3 || rest[0] != 1 {
+		return nil, nil, false
+	}
+	pps, _, ok = readLen16(rest[1:])
+	return sps, pps, ok
 }
 
-// parseAVCC splits an AVCC-length-prefixed NAL sequence into (SPS, PPS).
-//
-// It stops after the second NAL: the profile and parameter sets are the only
-// two that a FLV config record carries, so reading further would be inventing
-// a field the format does not define.
-func parseAVCC(data []byte) (sps, pps []byte, ok bool) {
-	first, rest, more := readAVCC(data)
-	if !more {
+// readLen16 reads one uint16be-length-prefixed element, which is the record's
+// own form. Coded frames use 32-bit lengths; that difference is what makes the
+// two shapes distinguishable at the same offset.
+func readLen16(data []byte) (elem, rest []byte, ok bool) {
+	if len(data) < 2 {
 		return nil, nil, false
 	}
-	second, _, ok2 := readAVCC(rest)
-	if !ok2 {
+	n := int(binary.BigEndian.Uint16(data[:2]))
+	if n == 0 || n > len(data)-2 {
 		return nil, nil, false
 	}
-	return first, second, true
-}
-
-// readAVCC reads one uint32be-length-prefixed element.
-func readAVCC(data []byte) (elem, rest []byte, ok bool) {
-	if len(data) < 4 {
-		return nil, nil, false
-	}
-	n := int(binary.BigEndian.Uint32(data[:4]))
-	if n == 0 || n > len(data)-4 {
-		return nil, nil, false
-	}
-	return data[4 : 4+n], data[4+n:], true
+	return data[2 : 2+n], data[2+n:], true
 }
 
 // splitVideo splits an oversized unit across several tags.
+//
+// A cut can only fall between NAL units: each tag re-opens the access unit with
+// its own length prefixes, so a boundary inside a NAL leaves the next tag
+// holding bytes that are neither a length nor a NAL, and every tag after the
+// split is unreadable. A NAL larger than one tag cannot be cut at all, so the
+// pieces that do not fit are dropped rather than emitted truncated, which a
+// decoder would discard anyway.
+//
+// The pieces carry the start, intermediate and end packet types rather than the
+// coded-frame type. Those three are how a decoder knows the tags belong to one
+// picture, and a piece written as flvPacketCoded is read as a frame in its own
+// right. That is what turned a split key frame into one decodable picture
+// followed by a run of "Invalid NAL unit size" errors, one per tail piece.
 func (w *FLVWriter) splitVideo(u *stream.Unit) []registry.Frame {
-	var out []registry.Frame
+	key := IsVideoKey(u)
+
+	// Cut the unit into runs of whole NAL units, each of which fits a tag.
+	var pieces [][]byte
 	remain := u.Payload
-	first := true
 	for len(remain) > 0 {
-		n := min(len(remain), flvMaxTagSize-4-8)
-		frame := w.videoTag(&stream.Unit{
+		n := 0
+		for len(remain) > 0 {
+			l := avccEntryLen(remain)
+			if l == 0 || n+l > flvMaxTagSize-flvVideoHeader {
+				break
+			}
+			n += l
+		}
+		if n == 0 {
+			break
+		}
+		pieces = append(pieces, remain[:n])
+		remain = remain[n:]
+	}
+
+	out := make([]registry.Frame, 0, len(pieces))
+	for i, piece := range pieces {
+		pkt := flvPacketMid
+		if i == 0 {
+			pkt = flvPacketStart
+		} else if i == len(pieces)-1 {
+			pkt = flvPacketEnd
+		}
+		out = append(out, w.videoTagPacket(&stream.Unit{
 			Kind:    u.Kind,
 			Codec:   u.Codec,
-			Payload: remain[:n],
-			Key:     first && u.Key,
+			Payload: piece,
+			Key:     key,
 			PTS:     u.PTS,
 			DTS:     u.DTS,
-		})
-		remain = remain[n:]
-		first = false
-		out = append(out, frame)
+		}, pkt))
 	}
 	return out
+}
+
+// isFLVCodedPacket reports whether a packet type carries access unit data: a
+// whole unit, or one piece of a unit split across tags. The decoder
+// configuration record and every value outside the range are not, and parsing
+// one as a picture is how a configuration tag would silently become a frame.
+func isFLVCodedPacket(b byte) bool {
+	return b == flvPacketCoded || b == flvPacketStart || b == flvPacketMid || b == flvPacketEnd
+}
+
+// avccEntryLen is the on-the-wire size of one length-prefixed NAL unit, or zero
+// when the bytes hold no complete one.
+func avccEntryLen(data []byte) int {
+	if len(data) < 4 {
+		return 0
+	}
+	n := int(binary.BigEndian.Uint32(data[:4]))
+	if n == 0 || len(data) < 4+n {
+		return 0
+	}
+	return 4 + n
 }
 
 // TagTimestamp converts an absolute time into an FLV tag timestamp relative to
@@ -273,46 +366,55 @@ func (w *FLVWriter) Anchor() time.Time { return w.anchor }
 // EncodeTag serialises one frame into a full Flash Video tag, header and size
 // included, followed by the PreviousTagSize field.
 //
-// FLV is little-endian throughout, which is why the writers here differ from
-// every other container writer in this package. PreviousTagSize is the total
-// size of the tag that precedes this one, and its fourth byte is written too:
-// leaving it out shifts the stream by four bytes on every tag, which is
-// invisible until the first tag and fatal from the second on.
+// Every multi-byte field is big-endian. FLV is network byte order throughout,
+// and this is where the writer used to get it wrong: the size and timestamp
+// bytes came out in host order, so a 45-byte body announced itself as 2,949,120
+// on a little-endian host. ffmpeg's demuxer recovered anyway, which is why the
+// defect hid behind a bare "Packet mismatch" warning; ffprobe still computed a
+// two megabyte extradata from the bogus size and refused the stream. Timestamp
+// occupies four bytes here: the 24-bit field plus its TimestampExtended byte,
+// and PreviousTagSize is the total size of the tag that precedes this one, all
+// four of its bytes written, so that a second tag lands where the spec says it
+// must rather than four bytes short.
 func EncodeTag(tagType byte, ts, bodyLen uint32, body []byte) []byte {
 	head := make([]byte, 0, 11+len(body)+4)
 	head = append(head, tagType)
-	head = append(head, byte(bodyLen), byte(bodyLen>>8), byte(bodyLen>>16))
-	head = append(head, byte(ts), byte(ts>>8), byte(ts>>16), byte(ts>>24))
+	head = append(head, byte(bodyLen>>16), byte(bodyLen>>8), byte(bodyLen))
+	head = append(head, byte(ts>>16), byte(ts>>8), byte(ts), byte(ts>>24))
 	head = append(head, 0, 0, 0)
 	head = append(head, body...)
 	tagSize := bodyLen + 11
-	head = append(head, byte(tagSize), byte(tagSize>>8), byte(tagSize>>16), byte(tagSize>>24))
+	head = append(head, byte(tagSize>>24), byte(tagSize>>16), byte(tagSize>>8), byte(tagSize))
 	return head
 }
 
 // ParseTagBody extracts the access-unit payload from an AVC video tag body.
 //
-// An AVC coded-frame body is frame_type(1) | packet_type(1) |
-// composition_offset(3) | AVCC length(4) | access unit. The length prefix is
-// part of the framing, not media, so the payload starts 8 bytes in; skipping
-// only 5 leaves the length bytes glued to the NAL data and every downstream
-// parse is off by four.
+// A coded-frame body is frame_type(1) | packet_type(1) | composition_offset(3)
+// and then the access unit itself, so the payload starts five bytes in and runs
+// to the end of the tag. There is no access-unit length to step past, and this
+// reader used to treat the first NAL's length as one, returning a payload four
+// bytes short of the real one.
+//
+// The prefixes are walked rather than assumed. A tag that stops mid-NAL is not
+// a frame; returning its bytes would let a decoder swallow a half picture and
+// treat it as a key frame.
 func ParseTagBody(tagBody []byte) ([]byte, bool) {
-	if len(tagBody) < 8 {
+	if len(tagBody) < flvVideoHeader+4 {
 		return nil, false
 	}
-	codecID := tagBody[0] & 0x0F
-	if codecID != flvVideoAVC {
+	if tagBody[0]&0x0F != flvVideoAVC || !isFLVCodedPacket(tagBody[1]) {
 		return nil, false
 	}
-	if tagBody[1] != flvPacketCoded {
-		return nil, false
+	at := flvVideoHeader
+	for at < len(tagBody) {
+		l := avccEntryLen(tagBody[at:])
+		if l == 0 {
+			return nil, false
+		}
+		at += l
 	}
-	n := int(binary.BigEndian.Uint32(tagBody[5:9]))
-	if n == 0 || n > len(tagBody)-9 {
-		return nil, false
-	}
-	return tagBody[9 : 9+n], true
+	return tagBody[flvVideoHeader:], true
 }
 
 // ParseAudioTagBody extracts the raw AAC payload from an audio tag body.
@@ -373,7 +475,7 @@ func ParseFLVTags(data []byte) ([][]byte, []byte, error) {
 	}
 	for at+11 <= len(data) {
 		tagType := data[at]
-		bodySize := uint32(data[at+1]) | uint32(data[at+2])<<8 | uint32(data[at+3])<<16
+		bodySize := uint32(data[at+1])<<16 | uint32(data[at+2])<<8 | uint32(data[at+3])
 		if at+11+int(bodySize) > len(data) {
 			break
 		}

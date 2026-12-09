@@ -1,16 +1,31 @@
 # QuickMedia
 
-媒体服务器：高性能 + 易扩展。主流多媒体协议全内建，受授权/专有协议以进程外网关方式接入。
+高性能、易扩展的 Go 1.24+ 单二进制多协议流媒体服务器。主流多媒体协议全内建，受授权/专有协议以进程外网关方式接入。
 
 ## 当前状态
 
-架构设计已定稿并评审通过，语言决策为 **Go 1.24+**（单二进制）。代码实现尚未开始，M0（1 周骨架 PoC）为下一阶段起点。
+- **M0 骨架已完成**：L0 (`memory/`)、L1 (`transport/`)、L2 (`container/`)、L3 (`adapters/`)、L5 (`kernel/`) 分层落位，架构门禁 `tools/lint/archgate.sh` 强制单向依赖。
+- **已内建协议**：RTSP / RTSPS、RTMP / RTMPS、HTTP-FLV、HLS、WebRTC (WHIP/WHEP)。
+- **已内建编解码与封装**：H.264、AAC、Opus、AnnexB、FLV、MPEG-TS。
+- **M1 推进中（聚焦：浏览器超低延迟 + 广电弱网）**：补齐 SRT、MPEG-TS (UDP/组播/Unix)、WS-FLV、LL-HLS、Control API / Prometheus 与性能压测基线。
+
+## 快速开始
+
+```bash
+# 编译
+go build ./cmd/quickmedia
+
+# 运行默认服务（RTSP :8554 / RTMP :1935 / HTTP :8080）
+go run ./cmd/quickmedia
+
+# 运行全量测试
+go test ./...
+
+# 运行架构分层门禁
+bash tools/lint/archgate.sh
+```
 
 ## 文档
 
-- `docs/quickmedia-architecture.md` — 架构设计 v0.2（2026-09-19）。分层与模块边界、数据面/控制面分离、Unit 零拷贝模型、线程与并发模型、三类插件契约、进程外 gateway、协议分级 P0/P1/P2、集群三阶段路线、可量化验收口径与里程碑 M0–M4。后续所有开发 issue 以此文档为输入，其中接口定义在 M0 阶段冻结。
-- `attachments/YEJ-178-report.md` — ZLMediaKit 与 MediaMTX 对照调研报告，是本架构设计的调研输入。
-
-## 下一步
-
-见架构文档的里程碑章节（M0–M4）与开放问题章节。两项待确认事项会直接影响接口设计与排期：C SDK/嵌入模式是否为硬需求（决定语言决策是否重启为 Rust）、GB28181 内建还是走 C 网关。
+- `docs/quickmedia-architecture.md` — 架构设计（分层与模块边界、Unit 零拷贝模型、插件注册表、协议分级 P0/P1/P2、里程碑 M0–M4）。
+- `attachments/YEJ-178-report.md` — ZLMediaKit 与 MediaMTX 对照调研报告。

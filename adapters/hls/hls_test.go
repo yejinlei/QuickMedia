@@ -63,7 +63,13 @@ const pushGap = 3 * time.Millisecond
 // variable, which reads as an upstream hang when the defect is that the test
 // never fed enough media. Writing past the boundary rather than to it keeps the
 // assertion independent of the rounding.
-const segmentCount = 45
+//
+// It is 150 and not less because the assertion needs the playlist's head to
+// have moved, which takes more segments than the muxer keeps. The frames are 40
+// milliseconds apart, so 150 of them is six seconds of media and six segments,
+// enough to overflow the four the default keeps. Fewer frames make the head stay
+// put and the assertion fail for a reason that has nothing to do with the code.
+const segmentCount = 150
 
 // startPublisher publishes the path and returns the writer the kernel handed
 // the adapter. Nothing is pushed: the caller decides when the stream starts.
@@ -514,7 +520,7 @@ func TestHLSFeedDoesNotReportFailureAsSuccess(t *testing.T) {
 // this adapter can make silently: a unit whose payload reaches a nil codec
 // panics inside the muxer, and the feed reports it as the end of the stream.
 func TestHLSWriteHLSPayloads(t *testing.T) {
-	vt, at, err := toHLS(testTracks())
+	vt, at, sps, pps, err := toHLS(testTracks())
 	if err != nil {
 		t.Fatalf("toHLS: %v", err)
 	}
@@ -529,7 +535,7 @@ func TestHLSWriteHLSPayloads(t *testing.T) {
 	}
 	defer m.Close()
 
-	e := &muxEntry{muxer: m, vt: vt, at: at}
+	e := &muxEntry{muxer: m, vt: vt, at: at, sps: sps, pps: pps}
 	anchor := time.Unix(0, 0).UTC()
 
 	vu := stream.NewUnit(&stream.Unit{
@@ -567,7 +573,7 @@ func TestHLSWriteHLSRejectsUnknownCodec(t *testing.T) {
 // TestHLSWriteHLSConfigOnly writes an access unit that carries parameter sets
 // and no picture. The muxer skips it, and so must this adapter.
 func TestHLSWriteHLSConfigOnly(t *testing.T) {
-	vt, at, err := toHLS(testTracks())
+	vt, at, sps, pps, err := toHLS(testTracks())
 	if err != nil {
 		t.Fatalf("toHLS: %v", err)
 	}
@@ -582,7 +588,7 @@ func TestHLSWriteHLSConfigOnly(t *testing.T) {
 	}
 	defer m.Close()
 
-	e := &muxEntry{muxer: m, vt: vt, at: at}
+	e := &muxEntry{muxer: m, vt: vt, at: at, sps: sps, pps: pps}
 	u := stream.NewUnit(&stream.Unit{
 		TrackID: 1, Codec: codecH264, Kind: stream.KindVideo,
 		Payload: container.EncodeAU([][]byte{h264.SyntheticSPS(), h264.SyntheticPPS()}),
@@ -704,3 +710,171 @@ func (f *fakeSub) Reason() stream.CancelReason                    { return "" }
 func (f *fakeSub) Stats() stream.SubscriptionStats                { return stream.SubscriptionStats{} }
 
 var _ stream.Subscription = (*fakeSub)(nil)
+
+// TestHLSSegmentFromBarePictures is the regression for a stream whose frames
+// carry no parameter sets.
+//
+// HLS carries the SPS and PPS in the bitstream, but an RTSP or RTMP publisher
+// announces them out of band in the SDP and then sends picture-only frames for
+// the life of the stream. That is the normal case, not a corner one: on that
+// stream the muxer's DTS extractor never saw an SPS and failed every frame with
+// "unable to extract DTS: SPS not received yet". The feed tore itself down on
+// the first failure, so the playlist answered 500 with an empty body and no
+// line in the server log said why.
+//
+// A fixture that ships the parameter sets inside the access unit, which the
+// other tests do through SyntheticAU, cannot see this: the extractor finds the
+// SPS in the frame and never reports the error. Pushing picture-only frames is
+// the only way to reach the path a real publisher takes.
+func TestHLSSegmentFromBarePictures(t *testing.T) {
+	vt, at, sps, pps, err := toHLS(testTracks())
+	if err != nil {
+		t.Fatalf("toHLS: %v", err)
+	}
+	m := &gohlslib.Muxer{
+		Tracks:             []*gohlslib.Track{vt, at},
+		Variant:            gohlslib.MuxerVariantMPEGTS,
+		SegmentCount:       defaultSegmentCount,
+		SegmentMinDuration: defaultSegmentDuration,
+	}
+	if err := m.Start(); err != nil {
+		t.Fatalf("muxer start: %v", err)
+	}
+	defer m.Close()
+	e := &muxEntry{muxer: m, vt: vt, at: at, sps: sps, pps: pps}
+
+	anchor := time.Unix(0, 0).UTC()
+	vau := container.EncodeAU([][]byte{h264.SyntheticPicture(true)})
+	if err := writeHLS(e, anchor, stream.NewUnit(&stream.Unit{
+		TrackID: 1, Codec: codecH264, Kind: stream.KindVideo,
+		Payload: vau, PTS: anchor, DTS: anchor, Key: true,
+	})); err != nil {
+		t.Fatalf("a picture-only first frame must be accepted: %v", err)
+	}
+	for i := 1; i < segmentCount; i++ {
+		u := stream.NewUnit(&stream.Unit{
+			TrackID: 1, Codec: codecH264, Kind: stream.KindVideo,
+			Payload: vau, PTS: anchor.Add(time.Duration(i) * frameInterval),
+			DTS: anchor.Add(time.Duration(i) * frameInterval), Key: true,
+		})
+		if err := writeHLS(e, anchor, u); err != nil {
+			t.Fatalf("frame %d: %v", i, err)
+		}
+		u.Release()
+		time.Sleep(pushGap)
+	}
+
+	if !e.paramsSent {
+		t.Fatal("the parameter sets were never written into the bitstream")
+	}
+
+	h := httptest.NewRecorder()
+	e.muxer.Handle(h, httptest.NewRequest(http.MethodGet, "/index.m3u8", nil))
+	if h.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", h.Code)
+	}
+	if body := h.Body.String(); body == "" {
+		t.Fatal("the playlist is empty")
+	}
+}
+
+// TestHLSSegmentServesOverHTTP covers the same stream through the mount a
+// player actually talks to, which is where the 500 was seen.
+func TestHLSSegmentServesOverHTTP(t *testing.T) {
+	m := path.NewManager(path.DefaultConfig())
+	m.Open()
+	defer m.Close()
+	srv := NewServer(m, Options{})
+	defer srv.Close()
+	w := primeFeed(t, srv, m, "live")
+
+	vau := container.EncodeAU([][]byte{h264.SyntheticPicture(true)})
+	anchor := time.Unix(0, 0).UTC()
+	for i := 0; i < segmentCount; i++ {
+		pts := anchor.Add(time.Duration(i) * frameInterval)
+		if err := w.WriteUnit(stream.NewUnit(&stream.Unit{
+			TrackID: 1, Codec: codecH264, Kind: stream.KindVideo,
+			Payload: vau, PTS: pts, DTS: pts, Key: true,
+		})); err != nil {
+			t.Fatalf("push %d: %v", i, err)
+		}
+		time.Sleep(pushGap)
+	}
+
+	var got []byte
+	for i := 0; i < 50; i++ {
+		h := httptest.NewRecorder()
+		srv.ServeHTTP(h, httptest.NewRequest(http.MethodGet, "/live/index.m3u8", nil))
+		if h.Code == http.StatusOK {
+			got = h.Body.Bytes()
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(got) == 0 {
+		t.Fatal("the mount never served a playlist for a stream with picture-only frames")
+	}
+
+	// The media playlist's durations are the check that the PTS reached the muxer
+	// in its own clock rate. The frames are 40 milliseconds apart, so a segment
+	// of 25 of them is 1 second. Reading the nanoseconds as 90 kHz ticks makes
+	// the same segment 11.111 seconds, which is the value that leaked into the
+	// playlist and made clients buffer a whole playlist ahead of the live edge.
+	h := httptest.NewRecorder()
+	uri := playlistUri(string(got))
+	srv.ServeHTTP(h, httptest.NewRequest(http.MethodGet, "/live/"+uri, nil))
+	if h.Code != http.StatusOK {
+		t.Fatalf("media playlist: status = %d", h.Code)
+	}
+	if !strings.Contains(h.Body.String(), "#EXTINF:1") {
+		t.Fatalf("a 25 frame segment is 1 second; the durations are wrong:\n%s", h.Body.String())
+	}
+}
+
+// TestHLSParameterSetsLandOnTheFirstIDR covers a feed that joins mid-stream.
+//
+// The first unit the feed sees is a non-IDR, which the muxer drops. Injecting
+// the parameter sets there puts them in a discarded frame and marks them as
+// sent, so every IDR that follows reaches the muxer without them and the feed
+// dies on the next segment boundary. Asserting on the frame that was accepted,
+// not on the first one written, is what catches that.
+func TestHLSParameterSetsLandOnTheFirstIDR(t *testing.T) {
+	vt, at, sps, pps, err := toHLS(testTracks())
+	if err != nil {
+		t.Fatalf("toHLS: %v", err)
+	}
+	m := &gohlslib.Muxer{
+		Tracks:             []*gohlslib.Track{vt, at},
+		Variant:            gohlslib.MuxerVariantMPEGTS,
+		SegmentCount:       defaultSegmentCount,
+		SegmentMinDuration: defaultSegmentDuration,
+	}
+	if err := m.Start(); err != nil {
+		t.Fatalf("muxer start: %v", err)
+	}
+	defer m.Close()
+	e := &muxEntry{muxer: m, vt: vt, at: at, sps: sps, pps: pps}
+
+	anchor := time.Unix(0, 0).UTC()
+	picOnly := func(idr bool, i int) *stream.Unit {
+		return stream.NewUnit(&stream.Unit{
+			TrackID: 1, Codec: codecH264, Kind: stream.KindVideo,
+			Payload: container.EncodeAU([][]byte{h264.SyntheticPicture(idr)}),
+			PTS:     anchor.Add(time.Duration(i) * frameInterval),
+			DTS:     anchor.Add(time.Duration(i) * frameInterval), Key: idr,
+		})
+	}
+	// The non-IDR arrives first, as it does when a feed starts after a key frame.
+	if err := writeHLS(e, anchor, picOnly(false, 0)); err != nil {
+		t.Fatalf("a picture-only non-IDR must be accepted: %v", err)
+	}
+	if e.paramsSent {
+		t.Fatal("the parameter sets were injected into a non-IDR the muxer drops")
+	}
+	if err := writeHLS(e, anchor, picOnly(true, 1)); err != nil {
+		t.Fatalf("the IDR: %v", err)
+	}
+	if !e.paramsSent {
+		t.Fatal("the parameter sets were never written into the bitstream")
+	}
+}

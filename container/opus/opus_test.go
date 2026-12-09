@@ -280,8 +280,8 @@ func TestRTPRoundTrip(t *testing.T) {
 func TestOpusHeadMatchesFFmpegLayout(t *testing.T) {
 	got := OpusHead(nil, 312, 2, 48000)
 	want := []byte("OpusHead")
-	want = append(want, 0x01, 0x02) // version, channel count
-	want = append(want, 0x38, 0x01) // pre_skip 312 LE
+	want = append(want, 0x01, 0x02)             // version, channel count
+	want = append(want, 0x38, 0x01)             // pre_skip 312 LE
 	want = append(want, 0x80, 0xbb, 0x00, 0x00) // 48000 LE
 	want = append(want, 0x00, 0x00)             // output gain
 	want = append(want, 0x00)                   // mapping family
@@ -473,8 +473,8 @@ func TestLacingSplitsLargeFrame(t *testing.T) {
 		lace  string
 		bytes string
 	}{
-		{255, "ff 00", "ff 00"},      // exactly one segment needs the closing zero
-		{256, "ff 01", "ff 01"},      // one full segment plus one byte
+		{255, "ff 00", "ff 00"},             // exactly one segment needs the closing zero
+		{256, "ff 01", "ff 01"},             // one full segment plus one byte
 		{773, "ff ff ff 08", "ff ff ff 08"}, // ffmpeg's layout, byte exact
 	} {
 		pages := WritePages(7, 0, start, nil, false, []OggFrame{
@@ -853,7 +853,6 @@ func TestOggUnpackerIgnoresShortInput(t *testing.T) {
 }
 
 // --- CRC -------------------------------------------------------------------
-
 
 func TestOggCRCStoredMatchesRecomputed(t *testing.T) {
 	// The CRC is stored where the bytes are zeroed, so a page reads back to the

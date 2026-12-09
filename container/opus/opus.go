@@ -345,7 +345,7 @@ func ParseOpusTags(data []byte) (ident string, comments []string, ok bool) {
 	if len(data) < bEnd+4 {
 		return "", nil, false
 	}
-	ident = string(data[opusTagsHeaderSize : bEnd])
+	ident = string(data[opusTagsHeaderSize:bEnd])
 	nComments := int(binary.LittleEndian.Uint32(data[bEnd : bEnd+4]))
 
 	// Comment lengths are bounds, so a malformed table cannot run past the
@@ -581,8 +581,8 @@ func makePage(serial, seq uint32, htype byte, granule uint64, segs []oggSeg) []b
 	}
 	out := make([]byte, size)
 	copy(out, "OggS")
-	out[4] = 0x00                     // version
-	out[5] = htype                    // header type
+	out[4] = 0x00  // version
+	out[5] = htype // header type
 	binary.LittleEndian.PutUint64(out[6:14], granule)
 	binary.LittleEndian.PutUint32(out[14:18], serial)
 	binary.LittleEndian.PutUint32(out[18:22], seq)

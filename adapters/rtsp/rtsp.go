@@ -34,6 +34,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"sync"
@@ -114,6 +115,13 @@ type pubSession struct {
 	w      stream.StreamWriter
 	media  map[*description.Media]*pubMedia
 	anchor time.Time
+
+	// units and dropped count the video access units ingested and the ones the
+	// writer refused, so an ingest that silently drops its keyframes can say so.
+	units   int
+	dropped int
+	// badPkt counts RTP packets the unpacker refused.
+	badPkt int
 }
 
 // pubMedia is the unpacker state of one published media.
@@ -136,6 +144,13 @@ type playStream struct {
 	sub     stream.Subscription
 	cancel  context.CancelFunc
 	done    <-chan struct{}
+	name    string
+	// written counts the units the push loop handed to the stream. It exists so
+	// a play loop that stops early can say how far it got rather than just that
+	// it stopped; only the loop's own goroutine reads it, after the loop exits.
+	written int
+	// lastLog paces the progress line above.
+	lastLog time.Time
 }
 
 // playMedia is the packetization state of one played media.
@@ -146,6 +161,11 @@ type playMedia struct {
 	// header, so a zero header finds no format and dereferences nil.
 	pt  uint8
 	seq uint16
+	// packets counts what has gone out, so a short trace can be kept at the head
+	// of a long stream instead of logging every packet.
+	packets int
+	// units counts the access units packed for this media.
+	units int
 }
 
 // Options configures the RTSP listeners.
@@ -170,6 +190,7 @@ type Options struct {
 
 // NewServer builds the listener. It does not bind; Start does.
 func NewServer(m *path.Manager, opts Options) *Server {
+	log.Printf("rtsp: NewServer rtsp=%q rtp=%q rtcp=%q", opts.RTSPAddress, opts.UDPRTPAddress, opts.UDPRTCPAddress)
 	s := &Server{
 		mgr:       m,
 		pubs:      make(map[string]*pubSession),
@@ -286,6 +307,7 @@ func (s *Server) OnSessionClose(ctx *gortsplib.ServerHandlerOnSessionCloseCtx) {
 
 // OnDescribe answers a player's SDP request.
 func (s *Server) OnDescribe(ctx *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
+	log.Printf("rtsp: DESCRIBE %s", pathNameFrom(ctx.Path))
 	st, err := s.streamFor(pathNameFrom(ctx.Path))
 	if err != nil {
 		return &base.Response{StatusCode: base.StatusNotFound}, nil, nil
@@ -299,6 +321,7 @@ func (s *Server) OnDescribe(ctx *gortsplib.ServerHandlerOnDescribeCtx) (*base.Re
 // A handler that rebuilt it would advertise ports the server is not actually
 // bound to, and the client would then time out on a stream that looks healthy.
 func (s *Server) OnSetup(ctx *gortsplib.ServerHandlerOnSetupCtx) (*base.Response, *gortsplib.ServerStream, error) {
+	log.Printf("rtsp: SETUP %s (state %v)", pathNameFrom(ctx.Path), ctx.Session.State())
 	// SETUP is used by both readers and publishers. A publisher announces first
 	// and arrives here in PreRecord, where it has no stream to return and
 	// returning one would make gortsplib panic.
@@ -318,7 +341,10 @@ func (s *Server) OnSetup(ctx *gortsplib.ServerHandlerOnSetupCtx) (*base.Response
 // DESCRIBE is a probe: a client that describes a stream it never plays would
 // otherwise pin a path's ring for the process lifetime.
 func (s *Server) OnPlay(ctx *gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
-	if _, err := s.startPlay(pathNameFrom(ctx.Path)); err != nil {
+	name := pathNameFrom(ctx.Path)
+	log.Printf("rtsp: PLAY %s (state %v)", name, ctx.Session.State())
+	if _, err := s.startPlay(name); err != nil {
+		log.Printf("rtsp: PLAY %s failed: %v", name, err)
 		return &base.Response{StatusCode: base.StatusNotFound}, nil
 	}
 	return &base.Response{StatusCode: base.StatusOK}, nil
@@ -359,6 +385,7 @@ func (s *Server) OnRecord(ctx *gortsplib.ServerHandlerOnRecordCtx) (*base.Respon
 // shape the kernel can accept without a protocol-specific backdoor.
 func (s *Server) OnAnnounce(ctx *gortsplib.ServerHandlerOnAnnounceCtx) (*base.Response, error) {
 	remote := ctx.Conn.NetConn().RemoteAddr().String()
+	log.Printf("rtsp: ANNOUNCE %s from %s", pathNameFrom(ctx.Path), remote)
 	a := &Adapter{remote: remote, srv: s}
 
 	desc := ctx.Description
@@ -418,7 +445,16 @@ func (ps *pubSession) handlePacket(ss *gortsplib.ServerSession, medi *descriptio
 		return
 	}
 	u, err := pm.unpacker.Unpack(pkt.Payload, pkt.SequenceNumber, pkt.Timestamp, pkt.Marker)
-	if err != nil || u == nil {
+	if err != nil {
+		ps.badPkt++
+		if ps.badPkt <= 10 || ps.badPkt%500 == 0 {
+			log.Printf("rtsp: %s BAD rtp packet %s seq=%d ts=%d marker=%v nalen=%d: %v (bad=%d)",
+				ps.path, pm.track.Codec, pkt.SequenceNumber, pkt.Timestamp, pkt.Marker,
+				len(pkt.Payload), err, ps.badPkt)
+		}
+		return
+	}
+	if u == nil {
 		return
 	}
 
@@ -433,9 +469,29 @@ func (ps *pubSession) handlePacket(ss *gortsplib.ServerSession, medi *descriptio
 	// the whole session rather than until the next packet.
 	if err := ps.w.WriteUnit(u); err != nil {
 		if !errors.Is(err, stream.ErrCanceled) && !errors.Is(err, stream.ErrEOF) {
+			ps.dropped++
+			if ps.dropped <= 5 || ps.dropped%500 == 0 {
+				log.Printf("rtsp: %s DROPPED unit #%d key=%v nals=%v: %v (dropped=%d)",
+					ps.path, ps.units, u.Key, nalTypes(u.Payload), err, ps.dropped)
+			}
 			return
 		}
 	}
+	if pm.track.Kind == stream.KindVideo {
+		ps.units++
+		log.Printf("rtsp: %s IN %s unit #%d bytes=%d key=%v nals=%v seq=%d ts=%d marker=%v",
+			ps.path, u.Codec, ps.units, len(u.Payload), u.Key, nalTypes(u.Payload),
+			pkt.SequenceNumber, pkt.Timestamp, pkt.Marker)
+	}
+}
+
+// nalTypes renders an access unit as a short "type/bytes" list for log lines.
+func nalTypes(payload []byte) string {
+	var out []string
+	for _, n := range container.ParseAU(payload) {
+		out = append(out, fmt.Sprintf("%d/%d", n.Type, len(n.Data)))
+	}
+	return fmt.Sprintf("%v", out)
 }
 
 // instant converts one RTP packet's media clock into an absolute instant.
@@ -506,7 +562,7 @@ func (s *Server) buildLocked(name string) (*gortsplib.ServerStream, error) {
 	// Claim the slot before the stream is exposed: if the subscription is
 	// claimed later and lost, a second SETUP still finds the stream rather than
 	// building a second one.
-	s.plays[name] = &playStream{st: st, byMedia: byMedia}
+	s.plays[name] = &playStream{st: st, byMedia: byMedia, name: name}
 	return st, nil
 }
 
@@ -539,6 +595,10 @@ func (s *Server) startPlay(name string) (*gortsplib.ServerStream, error) {
 	p := s.plays[name]
 	if p == nil || p.cancel != nil {
 		s.mu.Unlock()
+		// A nil slot and a set cancel are different: the former is a stream that
+		// has not been built, the latter one whose loop is running.
+		log.Printf("rtsp: %s play loop not (re)started: play slot %v, loop running %v",
+			name, p != nil, p != nil && p.cancel != nil)
 		return st, nil
 	}
 	sub, err := s.mgr.Subscribe(s.ctx, name, 0)
@@ -546,6 +606,7 @@ func (s *Server) startPlay(name string) (*gortsplib.ServerStream, error) {
 		s.mu.Unlock()
 		return nil, err
 	}
+	log.Printf("rtsp: %s subscribed", name)
 	fctx, fcancel := context.WithCancel(s.ctx)
 	ch := make(chan struct{})
 	p.sub, p.cancel, p.done = sub, fcancel, ch
@@ -554,6 +615,9 @@ func (s *Server) startPlay(name string) (*gortsplib.ServerStream, error) {
 	go func() {
 		defer close(ch)
 		if err := s.drive(fctx, p, sub); err != nil {
+			// A play loop that dies is a frozen player. Nothing else logs it:
+			// the loop is the only thing that knows the stream stopped.
+			log.Printf("rtsp: play %s stopped after %d units: %v", name, p.written, err)
 			s.teardownPlay(name)
 		}
 	}()
@@ -607,9 +671,24 @@ func (s *Server) drive(ctx context.Context, p *playStream, sub stream.Subscripti
 		}
 		u, err := sub.ReadUnit(ctx)
 		if err != nil {
-			// The publisher is gone. The caller tears the stream down so a
-			// player does not keep reading a stream that will never advance.
-			return nil
+			// The publisher is gone. Returning the error rather than nil is what
+			// matters: the caller tears the stream down so the next player can
+			// subscribe again. Swallowing it here leaves cancel set on a loop
+			// that is finished, and every later PLAY then reads "already running"
+			// and gets a stream nobody writes to - a player that connects, stays
+			// connected and never receives a single packet.
+			log.Printf("rtsp: play %s subscription ended after %d units: %v (canceled=%v)",
+				p.name, p.written, err, sub.Canceled())
+			return fmt.Errorf("rtsp: %s subscription ended: %w", p.name, err)
+		}
+		p.written++
+		if p.written == 1 || time.Since(p.lastLog) > 2*time.Second {
+			// A play loop that keeps reading but whose packets never reach the
+			// client is a frozen player with no failure to log, so the loop says
+			// how far it has gotten rather than staying silent.
+			p.lastLog = time.Now()
+			log.Printf("rtsp: play %s wrote %d units (%s kind %s pts %s)",
+				p.name, p.written, u.Kind, u.Codec, u.PTS.Format("15:04:05.000"))
 		}
 		if anchor.IsZero() {
 			if !u.PTS.IsZero() {
@@ -638,14 +717,21 @@ func (s *Server) writeRTP(p *playStream, anchor time.Time, u *stream.Unit) error
 	if p == nil || p.st == nil || p.st.Desc == nil {
 		return errors.New("rtsp: no stream")
 	}
+	var known []string
 	for _, medi := range p.st.Desc.Medias {
 		pm := p.byMedia[medi]
-		if pm == nil || pm.track == nil || pm.track.Codec != u.Codec {
+		if pm == nil || pm.track == nil {
 			continue
 		}
-		return s.writePlay(p, medi, pm, u, anchor)
+		if pm.track.Codec == u.Codec {
+			return s.writePlay(p, medi, pm, u, anchor)
+		}
+		known = append(known, string(pm.track.Codec))
 	}
-	return fmt.Errorf("rtsp: no media for codec %s", u.Codec)
+	// Naming what the stream actually advertises is what makes the mismatch
+	// findable: a play loop that dies on its first unit is otherwise a silent
+	// frozen player.
+	return fmt.Errorf("rtsp: no media for codec %s (stream offers %v)", u.Codec, known)
 }
 
 // writePlay writes one unit for one media, using the codec module's own packer.
@@ -670,29 +756,50 @@ func (s *Server) writePlay(p *playStream, medi *description.Media, pm *playMedia
 	// first frame's value. A receiver whose clock never moves has nothing to
 	// pace against, which reads as a stream that starts and then freezes.
 	ts := container.ToTransportHz(u.PTS, uint32(pm.track.Timescale))
-	// The inter-fragment offset is on the same clock. It matters only when a
-	// unit spans more than one packet, and the unit duration is the measure of
-	// how long it occupies.
-	dur := container.DurationToTransportHz(u.Duration, uint32(pm.track.Timescale))
-	payloads, seq, _ := packer.Pack(u, pm.seq, ts)
+	// Pack takes the first sequence number to use and returns the first one it
+	// left free, i.e. the start plus the packets it used. The headers below must
+	// therefore start at the same value that was passed in: deriving them from
+	// the return value would number every access unit starting one packet past
+	// its own slot and leave a hole at the head of the stream.
+	seq0 := pm.seq
+	if pm.units < 2 || u.Key {
+		var nalInfo []string
+		for _, n := range container.ParseAU(u.Payload) {
+			nalInfo = append(nalInfo, fmt.Sprintf("%d/%d", n.Type, len(n.Data)))
+		}
+		log.Printf("rtsp: %s %s unit %d bytes, %d nals %v key=%v",
+			p.name, u.Codec, len(u.Payload), len(nalInfo), nalInfo, u.Key)
+	}
+	payloads, next, _ := packer.Pack(u, seq0, ts)
 	if len(payloads) == 0 {
 		return fmt.Errorf("rtsp: empty packetization for codec %s", u.Codec)
 	}
 	ntp := anchor.Add(u.PTS.Sub(anchor)).UTC()
+	// Every packet of one access unit carries the same RTP timestamp: the clock
+	// marks a presentation instant, not a packet arrival. Advancing it per fragment
+	// made a receiver treat each fragment as its own access unit and finalize every
+	// fragmented NAL after its first fragment, which is exactly what surfaced as
+	// corrupted macroblocks, illegal reordering and missing reference pictures.
 	// The payload type must match the one in this stream's own description: the
 	// library finds the per-media writer by that value, and a wrong one is a nil
 	// dereference inside gortsplib rather than an error. SSRC is left unset, the
 	// library replaces it with the media's local SSRC.
 	for i, pl := range payloads {
+		if pm.packets < 4 {
+			log.Printf("rtsp: %s %s pkt seq=%d ts=%d marker=%v len=%d of %d",
+				p.name, u.Codec, seq0+uint16(i), ts, i == len(payloads)-1, len(pl), len(payloads))
+		}
 		pkt := &rtp.Packet{
-			Header:  rtp.Header{Version: 2, PayloadType: pm.pt, SequenceNumber: seq + uint16(i), Timestamp: ts + uint32(i)*dur, Marker: i == len(payloads)-1},
+			Header:  rtp.Header{Version: 2, PayloadType: pm.pt, SequenceNumber: seq0 + uint16(i), Timestamp: ts, Marker: i == len(payloads)-1},
 			Payload: pl,
 		}
 		if err := p.st.WritePacketRTPWithNTP(medi, pkt, ntp); err != nil {
 			return err
 		}
+		pm.packets++
 	}
-	pm.seq = seq
+	pm.units++
+	pm.seq = next
 	return nil
 }
 
@@ -762,11 +869,18 @@ func (a *Adapter) Publish(ctx context.Context, s registry.PublishSession) (regis
 	return src, nil
 }
 
-// tracksFromMedia returns the track table this adapter negotiated.
+// tracksFromMedia returns the track table this adapter negotiated, ordered
+// deterministically (video before audio before data) so SDP DESCRIBE output
+// never depends on Go map iteration order.
 func (a *Adapter) tracksFromMedia() []*stream.Track {
 	out := make([]*stream.Track, 0, len(a.byMedia))
 	for _, pm := range a.byMedia {
 		out = append(out, pm.track)
+	}
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0 && out[j].Kind < out[j-1].Kind; j-- {
+			out[j], out[j-1] = out[j-1], out[j]
+		}
 	}
 	return out
 }

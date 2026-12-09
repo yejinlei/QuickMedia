@@ -198,6 +198,13 @@ func stapA(nals []container.Nalu) ([]byte, bool) {
 
 // frag emits the packets for one NAL, splitting it into FU-A fragments when it
 // does not fit a single payload.
+//
+// The NAL header byte is carried in every fragment's FU header, not in the
+// fragment body: reassembly rebuilds it from the FU header's NRI and type, so
+// including it in the body would duplicate it and inflate every fragmented NAL.
+// Conversely the fragment body must be capped at maxPayload-2, because the two
+// header bytes are emitted as well; anything larger is an oversized UDP
+// datagram that the network silently drops.
 func frag(data []byte) [][]byte {
 	if len(data) <= maxPayload {
 		return [][]byte{append([]byte{}, data...)}
@@ -213,15 +220,20 @@ func frag(data []byte) [][]byte {
 		if n > capN {
 			n = capN
 		}
+		first := len(out) == 0
 		last := n == len(remain)
 
 		// S=1 marks the first fragment, E=1 the last. Reassembly needs both,
-		// and neither marker bit may be set on a middle fragment.
+		// and neither marker bit may be set on a middle fragment. Setting S on
+		// every non-last fragment made each middle fragment reset the receiver's
+		// reassembly buffer, so a NAL fragmented into k packets arrived as its
+		// last payload only.
 		fuh := ftype
+		if first {
+			fuh |= 0x80
+		}
 		if last {
 			fuh |= 0x40
-		} else {
-			fuh |= 0x80
 		}
 
 		pkt := make([]byte, 2+n)
@@ -238,28 +250,67 @@ func frag(data []byte) [][]byte {
 type rtpUnpacker struct {
 	// buf holds the NAL being reassembled from FU-A fragments.
 	buf []byte
+	// nals holds the NALs of the access unit being accumulated.
+	nals [][]byte
+}
+
+// flush emits the accumulated NALs as one access unit. It is the only place a
+// unit leaves the unpacker, which is what keeps the group-to-one invariant on.
+func (u *rtpUnpacker) flush(ts uint32) *stream.Unit {
+	if len(u.nals) == 0 {
+		return nil
+	}
+	out := unitMulti(u.nals, ts)
+	u.nals = nil
+	return out
+}
+
+// appendNAL adds one reassembled NAL to the access unit being accumulated.
+// The copy is deliberate: the caller hands over its own byte slice, and a
+// shared backing array would let a later append rewrite an emitted frame.
+func (u *rtpUnpacker) appendNAL(data []byte) {
+	u.nals = append(u.nals, append([]byte{}, data...))
 }
 
 // Unpack implements registry.RTPUnpacker.
+//
+// It accumulates every NAL of one access unit and emits a single unit when the
+// last one arrives, rather than emitting a unit per reassembled NAL. The marker
+// bit ends an access unit, not a NAL, and an H.264 picture is generally
+// several slices: one kernel unit per slice made the picture arrive to the
+// container writers as a run of partial pictures, each of which is a frame with
+// a hole in it. That is what surfaced on real players as corrupted macroblocks,
+// missing reference pictures and illegal reordering of pic nums.
 func (u *rtpUnpacker) Unpack(payload []byte, seq uint16, ts uint32, marker bool) (*stream.Unit, error) {
 	if len(payload) < 1 {
 		return nil, errors.New("h264: empty rtp payload")
 	}
 	switch payload[0] & 0x1F {
 	case container.NalSTAPA:
-		return u.stapA(payload[1:], ts)
+		nals, err := u.stapA(payload[1:])
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range nals {
+			u.appendNAL(n)
+		}
+		if !marker {
+			return nil, nil
+		}
+		return u.flush(ts), nil
 	case container.NalFUA, container.NalFUB:
 		if len(payload) < 2 {
 			return nil, errors.New("h264: short fu-a payload")
 		}
-		nri := payload[0] & 0xE0
 		fuh := payload[1]
-		ftype := fuh & 0x1F
 		start := (fuh>>7)&1 == 1
 		end := (fuh>>6)&1 == 1
 
+		// S=1 starts a new NAL, E=1 ends it. A start without a prior NAL is
+		// the normal case; the buf==nil guard covers a stream that begins with a
+		// middle fragment rather than refusing to accept it.
 		if start || u.buf == nil {
-			u.buf = container.AppendU8(nil, nri|ftype)
+			u.buf = container.AppendU8(nil, payload[0]&0xE0|fuh&0x1F)
 		}
 		u.buf = append(u.buf, payload[2:]...)
 
@@ -269,19 +320,26 @@ func (u *rtpUnpacker) Unpack(payload []byte, seq uint16, ts uint32, marker bool)
 		if u.buf == nil {
 			return nil, nil
 		}
-		data := u.buf
+		u.appendNAL(u.buf)
 		u.buf = nil
-		return unit(data, ts), nil
-	default:
 		if !marker {
 			return nil, nil
 		}
-		return unit(payload, ts), nil
+		return u.flush(ts), nil
+	default:
+		// A bare NAL, or an SEI/AUD that is too small to be worth aggregating.
+		// Without the marker bit there is no way to know the access unit ended,
+		// so the NAL is held and the access unit is completed later.
+		u.appendNAL(payload)
+		if !marker {
+			return nil, nil
+		}
+		return u.flush(ts), nil
 	}
 }
 
-// stapA consumes one STAP-A packet and returns the unit it aggregates.
-func (u *rtpUnpacker) stapA(body []byte, ts uint32) (*stream.Unit, error) {
+// stapA consumes one STAP-A packet and returns the NALs it aggregates.
+func (u *rtpUnpacker) stapA(body []byte) ([][]byte, error) {
 	var nals [][]byte
 	for len(body) > 0 {
 		size, ok := container.ReadU16(body)
@@ -295,12 +353,7 @@ func (u *rtpUnpacker) stapA(body []byte, ts uint32) (*stream.Unit, error) {
 		nals = append(nals, append([]byte{}, body[:size]...))
 		body = body[size:]
 	}
-	return unitMulti(nals, ts), nil
-}
-
-// unit builds a unit from one reassembled NAL.
-func unit(data []byte, ts uint32) *stream.Unit {
-	return unitMulti([][]byte{data}, ts)
+	return nals, nil
 }
 
 // unitMulti builds a unit from reassembled NALs.

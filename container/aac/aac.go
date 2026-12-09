@@ -9,6 +9,7 @@
 package aac
 
 import (
+	"encoding/binary"
 	"errors"
 	"strconv"
 	"time"
@@ -87,7 +88,9 @@ func (m *module) Formats() []registry.Format {
 }
 
 // NewRTPPacker implements registry.CodecPacker.
-func (m *module) NewRTPPacker() (registry.RTPPacker, error) { return &rtpPacker{}, nil }
+func (m *module) NewRTPPacker() (registry.RTPPacker, error) {
+	return &rtpPacker{asc: m.asc()}, nil
+}
 
 // NewRTPUnpacker implements registry.CodecPacker.
 func (m *module) NewRTPUnpacker() (registry.RTPUnpacker, error) { return &rtpUnpacker{}, nil }
@@ -137,26 +140,50 @@ func init() { registry.Register(&module{}) }
 // --- RTP --------------------------------------------------------------------
 
 // rtpPacker implements the RFC 3640 packetization of this codec.
-type rtpPacker struct{}
+type rtpPacker struct {
+	// asc is the AudioSpecificConfig, carried in-band so that the access unit
+	// length field is the 16-bit form. With configSize zero the length is only
+	// 8 bits and cannot name an access unit over 255 bytes, which is every
+	// access unit a real encoder produces.
+	asc []byte
+}
 
 // MaxPayload implements registry.RTPPacker.
-func (p *rtpPacker) MaxPayload() int { return maxPayload }
+func (p *rtpPacker) MaxPayload() int {
+	return maxPayload
+}
 
 // Pack implements registry.RTPPacker.
 //
-// RFC 3640 uses a fixed 2-byte header: the config length in the high byte and
-// the AU length in the low byte, followed by the config and the access unit.
+// RFC 3640 sizes the access unit length field from the config length: zero
+// bytes of config means an 8-bit length, any config at all means 16 bits. A
+// real encoder's access unit is several hundred bytes, so the config must be
+// sent in-band; leaving it out made every access unit advertise a length that
+// truncated at 8 bits and every conforming receiver rejected it.
+//
 // Splitting is not supported; an access unit larger than the payload budget is
 // rejected rather than silently truncated, because truncation would produce a
 // silent audio gap that looks like a valid stream.
 func (p *rtpPacker) Pack(u *stream.Unit, seq uint16, ts uint32) ([][]byte, uint16, uint32) {
-	if len(u.Payload) > maxPayload-2 {
+	if len(p.asc) == 0 {
+		if 2+len(u.Payload) > maxPayload {
+			return nil, seq, ts
+		}
+		out := make([]byte, 2+len(u.Payload))
+		out[0] = 0
+		out[1] = byte(len(u.Payload))
+		copy(out[2:], u.Payload)
+		return [][]byte{out}, seq + 1, ts
+	}
+	n := 3 + len(p.asc)
+	if n+len(u.Payload) > maxPayload {
 		return nil, seq, ts
 	}
-	out := make([]byte, 2+len(u.Payload))
-	out[0] = 0x00
-	out[1] = byte(len(u.Payload))
-	copy(out[2:], u.Payload)
+	out := make([]byte, n+len(u.Payload))
+	out[0] = byte(len(p.asc))
+	copy(out[1:], p.asc)
+	binary.BigEndian.PutUint16(out[1+len(p.asc):], uint16(len(u.Payload)))
+	copy(out[n:], u.Payload)
 	return [][]byte{out}, seq + 1, ts
 }
 
@@ -164,23 +191,77 @@ func (p *rtpPacker) Pack(u *stream.Unit, seq uint16, ts uint32) ([][]byte, uint1
 type rtpUnpacker struct{}
 
 // Unpack implements registry.RTPUnpacker.
+//
+// Both RFC 3640 payload shapes are accepted: a zero config length carries an
+// 8-bit access unit length, any other length carries a 16-bit one. A
+// publisher that advertises its config only in the SDP and a publisher that
+// sends it in-band must both decode, so neither shape may be refused.
 func (u *rtpUnpacker) Unpack(payload []byte, seq uint16, ts uint32, marker bool) (*stream.Unit, error) {
 	if len(payload) < 2 {
 		return nil, errors.New("aac: short rtp payload")
 	}
-	if payload[0] != 0x00 {
-		return nil, errors.New("aac: unexpected config in rtp payload")
+	cfg := int(payload[0])
+	if len(payload) < 2+cfg {
+		return nil, errors.New("aac: short rtp payload")
 	}
-	au := payload[1]
-	if len(payload)-2 != int(au) {
+	if cfg == 0 {
+		if len(payload) < 3 {
+			return nil, errors.New("aac: short rtpau")
+		}
+		au := int(payload[1])
+		if len(payload)-2 != au {
+			return nil, errors.New("aac: au length mismatch")
+		}
+		return rtpUnit(payload[2:], ts), nil
+	}
+	if len(payload) < 3+cfg {
+		return nil, errors.New("aac: short rtpau")
+	}
+	au := int(binary.BigEndian.Uint16(payload[1+cfg : 3+cfg]))
+	if len(payload)-(3+cfg) != au {
 		return nil, errors.New("aac: au length mismatch")
 	}
+	return rtpUnit(payload[3+cfg:], ts), nil
+}
+
+// rtpUnit builds the unit for one reassembled access unit.
+func rtpUnit(au []byte, ts uint32) *stream.Unit {
 	return stream.NewUnit(&stream.Unit{
 		Codec: CodecID, Kind: stream.KindAudio,
-		Payload: append([]byte(nil), payload[2:]...),
-		PTS:     container.FromTransportHz(ts, aacTimescale), DTS: container.FromTransportHz(ts, aacTimescale),
-		Key: true,
-	}), nil
+		Payload: append([]byte(nil), au...),
+		PTS:     container.FromTransportHz(ts, aacTimescale),
+		DTS:     container.FromTransportHz(ts, aacTimescale),
+		Key:     true,
+	})
+}
+
+// asc builds the two-byte AudioSpecificConfig from the module's container
+// parameters. AAC LC is the only object type this module declares, and the
+// sample rate comes from the parameters the registry handed over.
+func (m *module) asc() []byte {
+	if m.cpar == nil {
+		return nil
+	}
+	rate, _ := strconv.Atoi(m.cpar["sampleRate"])
+	ch, _ := strconv.Atoi(m.cpar["numberOfChannels"])
+	if rate == 0 || ch == 0 {
+		return nil
+	}
+	idx, ok := sampleRateIndex(rate)
+	if !ok {
+		return nil
+	}
+	return []byte{byte(2)<<3 | byte(idx>>1), byte(idx<<7) | byte(ch&0x0F)}
+}
+
+func sampleRateIndex(rate int) (uint8, bool) {
+	table := []int{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}
+	for i, r := range table {
+		if r == rate {
+			return uint8(i), true
+		}
+	}
+	return 0, false
 }
 
 // --- MPEG-TS ----------------------------------------------------------------

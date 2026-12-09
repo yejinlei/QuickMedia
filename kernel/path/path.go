@@ -183,6 +183,15 @@ func (p *Path) Publish(w *streamWriter) error {
 
 // PublisherLost is the publisher-disconnect signal. It is called from the
 // manager when an adapter's source ends, or when Close runs. It is idempotent.
+//
+// The subscribers are closed rather than left parked. A subscriber's ReadUnit
+// waits on a push or a close, and with the publisher gone there is no push:
+// left alone it sits on a stream that will never advance, and the path it
+// occupies still reports readers. A path reporting readers refuses every
+// republish with a conflict, so a camera that drops and redials its uplink
+// could never get the path back, and every ANNOUNCE answered 406. Closing them
+// ends the clients' streams cleanly and leaves the path free for the reconnect
+// this method exists to support.
 func (p *Path) PublisherLost() {
 	p.mu.Lock()
 	if p.w == nil || p.closed {
@@ -194,6 +203,18 @@ func (p *Path) PublisherLost() {
 	p.retainAt = time.Now().Add(p.cfg.Retain)
 	p.idleSince = time.Now()
 	p.mu.Unlock()
+
+	p.subMu.Lock()
+	subs := make([]*stream.SubscriptionImpl, 0, len(p.subs))
+	for sub := range p.subs {
+		subs = append(subs, sub)
+	}
+	p.subs = make(map[*stream.SubscriptionImpl]struct{})
+	p.subMu.Unlock()
+
+	for _, sub := range subs {
+		sub.Close(stream.CancelPublisherGone)
+	}
 }
 
 func (p *Path) subsLockedCount() int {

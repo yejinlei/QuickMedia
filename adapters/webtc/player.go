@@ -39,7 +39,7 @@ type playerSession struct {
 	ctx  context.Context
 	path string
 
-	pc  *webrtc.PeerConnection
+	pc *webrtc.PeerConnection
 	// tracks holds one sender per playable codec. The payload type is filled
 	// after the answer is negotiated, because the answer is where the number
 	// comes from and the writer needs it before the first packet leaves.
@@ -185,14 +185,16 @@ func (pl *playerSession) pump(u *stream.Unit) error {
 	if len(payloads) == 0 {
 		return nil
 	}
-	dur := container.DurationToTransportHz(u.Duration, t.hz)
+	// One RTP timestamp per access unit: the receiver groups fragments by timestamp
+	// and releases on the marker bit, so a clock that advances per fragment would
+	// split one picture into several incomplete ones.
 	for i, payload := range payloads {
 		pkt := &rtp.Packet{
 			Header: rtp.Header{
 				Version:        2,
 				PayloadType:    uint8(t.pt),
 				SequenceNumber: seq + uint16(i),
-				Timestamp:      ts + uint32(i)*dur,
+				Timestamp:      ts,
 				Marker:         i == len(payloads)-1,
 			},
 			Payload: payload,

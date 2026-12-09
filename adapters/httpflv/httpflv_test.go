@@ -211,7 +211,7 @@ func readTag(r io.Reader) (flvTag, error) {
 	if _, err := io.ReadFull(r, head[:]); err != nil {
 		return flvTag{}, err
 	}
-	n := int(head[1]) | int(head[2])<<8 | int(head[3])<<16
+	n := int(head[1])<<16 | int(head[2])<<8 | int(head[3])
 	ts := uint32(head[4]) | uint32(head[5])<<8 | uint32(head[6])<<16 | uint32(head[7])<<24
 	body := make([]byte, n)
 	if _, err := io.ReadFull(r, body); err != nil {

@@ -22,10 +22,10 @@ import (
 
 // h264Fmtp is one parsed H.264 fmtp attribute.
 type h264Fmtp struct {
-	sps  []byte
-	pps  []byte
-	id   string
-	ok   bool
+	sps []byte
+	pps []byte
+	id  string
+	ok  bool
 }
 
 // parseH264Fmtp pulls SPS and PPS out of an fmtp line.

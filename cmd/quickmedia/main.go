@@ -24,14 +24,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
 	_ "github.com/yejinlei/quickmedia/adapters/hls"
 	_ "github.com/yejinlei/quickmedia/adapters/httpflv"
+	_ "github.com/yejinlei/quickmedia/adapters/mpegts"
 	_ "github.com/yejinlei/quickmedia/adapters/rtmp"
 	_ "github.com/yejinlei/quickmedia/adapters/rtsp"
+	_ "github.com/yejinlei/quickmedia/adapters/srt"
 	_ "github.com/yejinlei/quickmedia/adapters/webtc"
 	_ "github.com/yejinlei/quickmedia/container/aac"
 	_ "github.com/yejinlei/quickmedia/container/h264"
@@ -41,6 +42,7 @@ import (
 	hhttpflv "github.com/yejinlei/quickmedia/adapters/httpflv"
 	"github.com/yejinlei/quickmedia/adapters/rtmp"
 	"github.com/yejinlei/quickmedia/adapters/rtsp"
+	"github.com/yejinlei/quickmedia/adapters/srt"
 	"github.com/yejinlei/quickmedia/adapters/webtc"
 	"github.com/yejinlei/quickmedia/kernel/path"
 	"github.com/yejinlei/quickmedia/kernel/registry"
@@ -55,6 +57,7 @@ type Config struct {
 	RTPRTP       string
 	RTPRTCP      string
 	HLSDir       string
+	HLSPrefix    string
 	SegmentDur   time.Duration
 	SegmentCount int
 	RingSize     int
@@ -70,6 +73,11 @@ type Config struct {
 	// RTMPSCert and RTMPSKey enable RTMPS on the same control port as RTMP.
 	RTMPSCert string
 	RTMPSKey  string
+	// SRTAddr enables the SRT listener (e.g. ":9000"); empty disables SRT.
+	SRTAddr    string
+	SRTLatency time.Duration
+	// LowLatencyHLS switches HLS to LL-HLS (fMP4/CMAF with 200ms parts).
+	LowLatencyHLS bool
 }
 
 // LoadConfig applies the defaults and then the flags. An empty address binds an
@@ -84,11 +92,14 @@ func LoadConfig() *Config {
 		RTPRTCP:      ":8001",
 		SegmentDur:   time.Second,
 		SegmentCount: 4,
+		HLSPrefix:    "/live/",
 		RingSize:     512,
 		Retain:       5 * time.Second,
 		Heartbeat:    10 * time.Second,
 		WHEPPath:     "/whep",
 		WHIPPath:     "/whip",
+		SRTAddr:      ":9000",
+		SRTLatency:   120 * time.Millisecond,
 	}
 	flag.StringVar(&c.RTSPAddr, "rtsp", c.RTSPAddr, "RTSP control port")
 	flag.StringVar(&c.RTMPAddr, "rtmp", c.RTMPAddr, "RTMP control port")
@@ -96,6 +107,7 @@ func LoadConfig() *Config {
 	flag.StringVar(&c.RTPRTP, "rtp", c.RTPRTP, "UDP RTP port, even")
 	flag.StringVar(&c.RTPRTCP, "rtcp", c.RTPRTCP, "UDP RTCP port, rtp+1")
 	flag.StringVar(&c.HLSDir, "hlsdir", "", "segment directory; empty means RAM")
+	flag.StringVar(&c.HLSPrefix, "hlspath", c.HLSPrefix, "HTTP path prefix HLS is mounted under")
 	flag.DurationVar(&c.SegmentDur, "segdur", c.SegmentDur, "HLS segment duration")
 	flag.IntVar(&c.SegmentCount, "segcount", c.SegmentCount, "HLS segments kept")
 	flag.IntVar(&c.RingSize, "ring", c.RingSize, "per-subscriber queue depth")
@@ -109,6 +121,9 @@ func LoadConfig() *Config {
 	flag.StringVar(&c.RTSPSKey, "rtsp-key", "", "RTSPS key (PEM)")
 	flag.StringVar(&c.RTMPSCert, "rtmp-cert", "", "RTMPS certificate (PEM); with --rtmp-key enables RTMPS on the RTMP port")
 	flag.StringVar(&c.RTMPSKey, "rtmp-key", "", "RTMPS key (PEM)")
+	flag.StringVar(&c.SRTAddr, "srt", c.SRTAddr, "SRT UDP listener address (empty disables SRT)")
+	flag.DurationVar(&c.SRTLatency, "srt-latency", c.SRTLatency, "SRT ARQ latency window")
+	flag.BoolVar(&c.LowLatencyHLS, "llhls", false, "enable Low-Latency HLS (fMP4/CMAF)")
 	flag.Parse()
 	return c
 }
@@ -118,8 +133,8 @@ func LoadConfig() *Config {
 // configured address binds an ephemeral port: the test that starts the binary
 // needs to know which port it will dial, and no other caller needs this at all.
 type runResult struct {
-	// RTSP, RTMP and HTTP are the addresses to connect to, host:port.
-	RTSP, RTMP, HTTP string
+	// RTSP, RTMP, HTTP and SRT are the addresses to connect to, host:port.
+	RTSP, RTMP, HTTP, SRT string
 	// Closers tear everything down, newest listener first.
 	Closers []func()
 }
@@ -163,12 +178,17 @@ func run(c *Config) (runResult, error) {
 		SegmentDuration: c.SegmentDur,
 		SegmentCount:    c.SegmentCount,
 	})
+	if c.LowLatencyHLS {
+		hlsSrv.SetLowLatency(true)
+	}
 
-	// HLS playlists and HTTP-FLV both speak HTTP, so one mux and one listener
-	// serve both. HTTP-FLV owns the tail and HLS owns every other path, which
-	// keeps the two adapters from having to know about each other.
+	// HLS playlists and HTTP-FLV/WS-FLV both speak HTTP, so one mux and one
+	// listener serve them alongside Control API (/api/v1/) and /metrics.
 	mux := http.NewServeMux()
 	mux.Handle("/", hhttpflv.NewServer(mgr))
+	ctrlHandler := newControlHandler(mgr, time.Now())
+	mux.Handle("/api/v1/", ctrlHandler)
+	mux.Handle("/metrics", ctrlHandler)
 	// HLS is keyed by its first path segment, so the mount prefix has to be
 	// removed before the adapter sees the URL: otherwise /live/stream/index.m3u8
 	// would serve the path named "live" rather than "stream", and the server
@@ -183,11 +203,11 @@ func run(c *Config) (runResult, error) {
 	})
 	webtcSrv.Handle(mux)
 
-	mux.Handle("/live/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r2 := *r
-		r2.URL.Path = strings.TrimPrefix(r.URL.Path, "/live")
-		hlsSrv.ServeHTTP(w, &r2)
-	}))
+	hlsHandler, err := hlsSrv.Sub(c.HLSPrefix)
+	if err != nil {
+		return nilResult, err
+	}
+	mux.Handle(c.HLSPrefix, hlsHandler)
 
 	ln, err := transport.NewListener(context.Background(), c.HTTPAddr, nil)
 	if err != nil {
@@ -207,31 +227,52 @@ func run(c *Config) (runResult, error) {
 	}
 	go acceptRTMP(context.Background(), rtmpLn, mgr)
 
+	var (
+		srtSrv  *srt.Server
+		srtAddr string
+	)
+	if c.SRTAddr != "" {
+		srtSrv, err = srt.StartServer(context.Background(), mgr, srt.ServerConfig{
+			Addr:    c.SRTAddr,
+			Latency: c.SRTLatency,
+		})
+		if err != nil {
+			return nilResult, fmt.Errorf("srt listener: %w", err)
+		}
+		srtAddr = srtSrv.Addr()
+	}
+
 	// Every address here is what the listener bound to, not what was
 	// configured. The protocol suffix reports which variants are
 	// actually listening, so an operator can tell at a glance that the
 	// cert flags were picked up rather than silently ignored.
-	log.Printf("QuickMedia ready: rtsp %s (%s), rtmp %s (%s), http %s (adapters: %s)",
+	log.Printf("QuickMedia ready: rtsp %s (%s), rtmp %s (%s), http %s, srt %s (adapters: %s)",
 		rtspSrv.Addr(), tlsName("RTSP", "RTSPS", rtspTLS),
 		rtmpLn.Addr(), tlsName("RTMP", "RTMPS", rtmpTLS),
-		ln.Addr(), registry.Names(registry.TAdapter))
+		ln.Addr(), srtAddr, registry.Names(registry.TAdapter))
+
+	closers := []func(){
+		func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = httpSrv.Shutdown(ctx)
+		},
+		rtspSrv.Close,
+		webtcSrv.Close,
+		func() { _ = rtmpLn.Close() },
+		hlsSrv.Close,
+	}
+	if srtSrv != nil {
+		closers = append(closers, func() { _ = srtSrv.Close() })
+	}
+	closers = append(closers, mgr.Close)
 
 	return runResult{
-		RTSP: rtspSrv.Addr(),
-		RTMP: rtmpLn.Addr(),
-		HTTP: ln.Addr(),
-		Closers: []func(){
-			func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				_ = httpSrv.Shutdown(ctx)
-			},
-			rtspSrv.Close,
-			webtcSrv.Close,
-			func() { _ = rtmpLn.Close() },
-			hlsSrv.Close,
-			mgr.Close,
-		},
+		RTSP:    rtspSrv.Addr(),
+		RTMP:    rtmpLn.Addr(),
+		HTTP:    ln.Addr(),
+		SRT:     srtAddr,
+		Closers: closers,
 	}, nil
 }
 

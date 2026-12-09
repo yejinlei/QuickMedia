@@ -55,7 +55,7 @@ import (
 const (
 	codecH264 stream.CodecID = "h264"
 	codecAAC  stream.CodecID = "aac"
-	frameStep = 40 * time.Millisecond
+	frameStep                = 40 * time.Millisecond
 
 	// pathName is the stream the composition tests publish. HLS is keyed by its
 	// first path segment and the root mounts it at /live, so one segment keeps
@@ -109,7 +109,7 @@ func startRoot(t *testing.T) runResult {
 	t.Helper()
 	c := &Config{
 		RTSPAddr: "127.0.0.1:0", RTMPAddr: "127.0.0.1:0", HTTPAddr: "127.0.0.1:0",
-		SegmentDur: time.Second, SegmentCount: 4, RingSize: 512,
+		SegmentDur: time.Second, SegmentCount: 4, RingSize: 512, HLSPrefix: "/live/",
 		Retain: 5 * time.Second, Heartbeat: 10 * time.Second,
 	}
 	res, err := run(c)
@@ -291,7 +291,7 @@ func rtspSDP() *gortsplibdesc.Session {
 				Formats: []gsp.Format{&gsp.MPEG4Audio{
 					PayloadTyp: audioPayloadTyp, ProfileLevelID: 1, SizeLength: 13,
 					Config: &mpeg4audio.AudioSpecificConfig{
-						Type: mpeg4audio.ObjectTypeAACLC,
+						Type:       mpeg4audio.ObjectTypeAACLC,
 						SampleRate: 44100, ChannelConfig: 2,
 					},
 				}},
@@ -316,7 +316,7 @@ func readTag(r io.Reader) (flvTag, error) {
 	if _, err := io.ReadFull(r, head[:]); err != nil {
 		return flvTag{}, err
 	}
-	n := int(head[1]) | int(head[2])<<8 | int(head[3])<<16
+	n := int(head[1])<<16 | int(head[2])<<8 | int(head[3])
 	body := make([]byte, n)
 	if _, err := io.ReadFull(r, body); err != nil {
 		return flvTag{}, err
@@ -738,11 +738,11 @@ func checkLatency(t *testing.T, c *gortmplib.Client,
 		switch m := msg.(type) {
 		case *rtmpmsg.VideoExCodedFrames:
 			if m.FourCC == rtmpmsg.FourCCAVC {
-			au, types = rtmpVideoPayload(m.Payload)
+				au, types = rtmpVideoPayload(m.Payload)
 			}
 		case *rtmpmsg.Video:
 			if m.Codec == rtmpmsg.CodecH264 {
-			au, types = rtmpVideoPayload(m.Payload)
+				au, types = rtmpVideoPayload(m.Payload)
 			}
 		default:
 			continue
@@ -778,7 +778,7 @@ func checkLatency(t *testing.T, c *gortmplib.Client,
 		latencies = append(latencies, d)
 	}
 	if len(latencies) < latencyFrames {
-		t.Fatalf("the rtmp player read %d video messages but only %d carried an identifiable frame; " +
+		t.Fatalf("the rtmp player read %d video messages but only %d carried an identifiable frame; "+
 			"waiting %v from a stream that went quiet at %v",
 			read, len(latencies), time.Since(startLat).Round(time.Second),
 			time.Since(lastMsg).Round(time.Millisecond))
@@ -821,7 +821,7 @@ func percentile(sorted []time.Duration, p int) time.Duration {
 	if len(sorted) == 0 {
 		return 0
 	}
-	idx := (len(sorted)*p + 99) / 100 - 1
+	idx := (len(sorted)*p+99)/100 - 1
 	if idx < 0 {
 		idx = 0
 	}

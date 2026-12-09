@@ -228,6 +228,63 @@ func TestPublishConflictIsFatal(t *testing.T) {
 	}
 }
 
+// TestPublisherLostFreesThePath pins the reconnect case the retain window
+// exists for: a publisher that goes away with readers still attached must leave
+// the path republishable.
+//
+// The readers used to be left parked on the ring. ReadUnit waits on a push or
+// a close, and with the publisher gone there is neither, so the reader never
+// left the path and the path kept reporting readers. That turned the conflict
+// rule above into a permanent refusal: the next ANNOUNCE got a 406 and waiting
+// made no difference. A camera dropping its uplink could not come back.
+func TestPublisherLostFreesThePath(t *testing.T) {
+	p := NewPath("reconnect", testCfg())
+	defer p.Close(stream.CancelNone)
+
+	testWriter(t, p, 16)
+
+	sub, err := p.Subscribe(16)
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+
+	p.PublisherLost()
+
+	if got := p.Subscribers(); got != 0 {
+		t.Fatalf("subscribers after a publisher loss = %d, want 0", got)
+	}
+	if got := sub.Reason(); got != stream.CancelPublisherGone {
+		t.Fatalf("subscriber reason = %v, want %v", got, stream.CancelPublisherGone)
+	}
+
+	second := p.NewWriter([]*stream.Track{testTrack()}, 16)
+	if err := p.Publish(second); err != nil {
+		t.Fatalf("republish after a lost publisher: %v", err)
+	}
+	if second.Closed() {
+		t.Fatal("a republish after a lost publisher was refused")
+	}
+
+	// The reconnected publisher must reach a reader again, which is the whole
+	// point of surviving the drop rather than merely accepting the writer.
+	sub2, err := p.Subscribe(16)
+	if err != nil {
+		t.Fatalf("subscribe after republish: %v", err)
+	}
+	u := testUnit(0)
+	if err := second.WriteUnit(u); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	u.Release()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	got, err := sub2.ReadUnit(ctx)
+	if err != nil {
+		t.Fatalf("read after republish: %v", err)
+	}
+	got.Release()
+}
+
 // TestWriterRejectsUnknownTrack covers the validation the track table exists
 // for: a unit whose identifier the publisher never declared must be refused and
 // released, not queued into a ring that has no way to describe it.

@@ -33,6 +33,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -76,10 +77,11 @@ const (
 // be canceled the moment the handler returned and the subscription would be
 // reaped before a single segment was written.
 type Server struct {
-	mgr      *path.Manager
-	dir      string
-	segCount int
-	segDur   time.Duration
+	mgr        *path.Manager
+	dir        string
+	segCount   int
+	segDur     time.Duration
+	lowLatency bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -89,6 +91,14 @@ type Server struct {
 	feeds map[string]*feed
 }
 
+// SetLowLatency switches newly created HLS muxers between MPEG-TS and
+// Low-Latency HLS (fMP4/CMAF with 200ms parts).
+func (s *Server) SetLowLatency(on bool) {
+	s.mu.Lock()
+	s.lowLatency = on
+	s.mu.Unlock()
+}
+
 // muxEntry pairs a path's muxer with the tracks it was built with, so a second
 // subscriber can reuse it rather than starting a muxer that re-segments from
 // the head of the stream.
@@ -96,6 +106,13 @@ type muxEntry struct {
 	muxer *gohlslib.Muxer
 	vt    *gohlslib.Track
 	at    *gohlslib.Track
+	// sps and pps are the parameter sets announced out of band in the SDP. HLS
+	// carries them in-band in the bitstream, so the first picture goes out with
+	// them; see writeHLS.
+	sps, pps []byte
+	// paramsSent records whether the first access unit has already been sent with
+	// the parameter sets, so every later one stays clean.
+	paramsSent bool
 }
 
 // feed tracks the one goroutine that writes a path's segments.
@@ -141,6 +158,41 @@ func NewServer(m *path.Manager, opts Options) *Server {
 // net.Listener so the caller can mount it under any mux and behind any TLS
 // terminator, which is the same constraint the kernel places on L1.
 func (s *Server) Handler() http.Handler { return s }
+
+// Sub returns the handler to mount at path, stripping path from every URL
+// before the request reaches the muxer. The path has to go: the muxer keys its
+// routes by path name, so the mount prefix would otherwise be read as the name
+// of the stream, and one server could only ever serve one HLS path.
+//
+// An empty path means the HLS root is the HTTP root, so only the leading slash
+// is normalized. A path that does not end in a slash is refused rather than
+// corrected: the mount is "/live/" and the stream name is "live", and
+// normalizing the two together would make "/live" and "/live/" behave
+// differently depending on how the caller typed the flag, which is the sort of
+// thing that survives into production as a stream a player can see but never
+// open.
+func (s *Server) Sub(path string) (http.Handler, error) {
+	if path == "" {
+		path = "/"
+	}
+	if path[0] != '/' {
+		path = "/" + path
+	}
+	if path == "/" {
+		return http.HandlerFunc(s.ServeHTTP), nil
+	}
+	if path[len(path)-1] != '/' {
+		return nil, fmt.Errorf("hls: mount path must end in a slash, got %q", path)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rr := *r
+		if rr.URL.Path == path {
+			rr.URL.Path += "/"
+		}
+		rr.URL.Path = strings.TrimPrefix(rr.URL.Path, path)
+		s.ServeHTTP(w, &rr)
+	}), nil
+}
 
 // Close stops the feeds and closes every muxer.
 //
@@ -351,12 +403,12 @@ func (s *Server) build(name string, trks []*stream.Track, sub stream.Subscriptio
 		return nil, errors.New("hls: no subscription for path")
 	}
 
-	vt, at, err := toHLS(trks)
+	vt, at, sps, pps, err := toHLS(trks)
 	if err != nil {
 		sub.Cancel()
 		return nil, err
 	}
-	e := &muxEntry{muxer: s.newMuxer(vt, at), vt: vt, at: at}
+	e := &muxEntry{muxer: s.newMuxer(vt, at), vt: vt, at: at, sps: sps, pps: pps}
 	if err := e.muxer.Start(); err != nil {
 		sub.Cancel()
 		return nil, fmt.Errorf("hls: muxer start: %w", err)
@@ -369,6 +421,10 @@ func (s *Server) build(name string, trks []*stream.Track, sub stream.Subscriptio
 	go func() {
 		defer close(ch)
 		if err := drive(fctx, e, sub); err != nil {
+			// The muxer is closed here, so the playlist URL starts returning 500
+			// with an empty body and no trace anywhere in the server log. Without
+			// this line the operator sees a dead stream and nothing that says why.
+			log.Printf("hls: feed for path %q stopped: %v", name, err)
 			s.teardown(name)
 		}
 	}()
@@ -415,11 +471,18 @@ func (s *Server) newMuxer(vt, at *gohlslib.Track) *gohlslib.Muxer {
 	if at != nil {
 		tracks = append(tracks, at)
 	}
+	variant := gohlslib.MuxerVariantMPEGTS
+	var partDur time.Duration
+	if s.lowLatency {
+		variant = gohlslib.MuxerVariantLowLatency
+		partDur = 200 * time.Millisecond
+	}
 	return &gohlslib.Muxer{
 		Tracks:             tracks,
-		Variant:            gohlslib.MuxerVariantMPEGTS,
+		Variant:            variant,
 		SegmentCount:       s.segCount,
 		SegmentMinDuration: s.segDur,
+		PartMinDuration:    partDur,
 		Directory:          s.dir,
 	}
 }
@@ -513,18 +576,19 @@ func drive(ctx context.Context, e *muxEntry, sub stream.Subscription) error {
 // reads them from its own goroutine when it rotates a segment, so handing it a
 // view would let it read a buffer that had been reissued to another subscriber.
 func writeHLS(e *muxEntry, anchor time.Time, u *stream.Unit) error {
-	pts := max(u.PTS.Sub(anchor).Nanoseconds(), int64(0))
 	ntp := time.Now().UTC()
 	switch u.Codec {
 	case codecAAC:
 		if e.at == nil {
 			return errors.New("hls: no audio track")
 		}
-		return e.muxer.WriteMPEG4Audio(e.at, ntp, pts, [][]byte{copyBytes(u.Payload)})
+		return e.muxer.WriteMPEG4Audio(e.at, ntp, ptsInTicks(u.PTS, anchor, e.at.ClockRate),
+			[][]byte{copyBytes(u.Payload)})
 	case codecH264:
 		if e.vt == nil {
 			return errors.New("hls: no video track")
 		}
+		pts := ptsInTicks(u.PTS, anchor, e.vt.ClockRate)
 		var au [][]byte
 		for _, n := range container.ParseAU(u.Payload) {
 			au = append(au, copyBytes(n.Data))
@@ -532,10 +596,82 @@ func writeHLS(e *muxEntry, anchor time.Time, u *stream.Unit) error {
 		if len(au) == 0 {
 			return nil
 		}
+		if container.IsConfigOnly(u.Payload) {
+			// A parameter-only access unit carries no picture. gohlslib keeps the
+			// SPS and PPS from it, which is what later frames need, and emits
+			// nothing until a random access frame arrives. Sending them early
+			// costs one frame and saves the whole stream from being undecodable.
+			return e.muxer.WriteH264(e.vt, ntp, pts, au)
+		}
+		// HLS keeps the parameter sets in the bitstream, so the first access
+		// unit a player can start from has to carry them. A publisher that sent
+		// them out of band in the SDP, which is the normal case, never puts them
+		// in a frame, and a segment without an SPS is one a decoder refuses
+		// without a log line anywhere.
+		//
+		// The target is the first access unit that holds an IDR, not the first
+		// unit at all. The muxer skips non-IDR frames until it has seen one and
+		// only then starts building segments, so an SPS prepended to an earlier
+		// frame is thrown away with it. Injecting into a non-IDR unit would also
+		// mark the parameter sets as sent and leave every later IDR without them.
+		if e.sps != nil && e.pps != nil && !e.paramsSent && hasRandomAccess(au) {
+			au = prependConfigNals(au, e.sps, e.pps)
+			e.paramsSent = true
+		}
 		return e.muxer.WriteH264(e.vt, ntp, pts, au)
 	default:
 		return fmt.Errorf("hls: unsupported codec %s", u.Codec)
 	}
+}
+
+// ptsInTicks converts the kernel's wall-clock PTS to the ticks the muxer counts
+// in.
+//
+// The muxer expects PTS in its own clock rate, which is 90 kHz for video and the
+// sample rate for audio, and it converts back with that same rate to work out a
+// segment's duration. Handing it nanoseconds makes the conversion right by a
+// factor of 90000, so a 100 millisecond frame is read as 11.111 seconds and the
+// playlist advertises a target duration 90 times the true one: clients then
+// buffer a whole playlist ahead of the live edge.
+//
+// Rounding rather than truncating keeps two consecutive frames distinct at a
+// high clock rate. Truncating 40 milliseconds at 44.1 kHz gives 1764 ticks for
+// every one of them, which is still wrong but in a way a duration check would
+// not catch.
+func ptsInTicks(pts, anchor time.Time, clockRate int) int64 {
+	if clockRate == 0 {
+		return 0
+	}
+	d := pts.Sub(anchor)
+	if d < 0 {
+		d = 0
+	}
+	if clockRate == 1_000_000_000 {
+		return d.Nanoseconds()
+	}
+	return int64(d) * int64(clockRate) / int64(time.Second)
+}
+
+// hasRandomAccess reports whether an access unit holds a picture the muxer will
+// accept as a segment start. The check is an IDR and not any key picture because
+// that is what the muxer itself tests: anything else would inject the parameter
+// sets into a frame the muxer drops, and mark them as sent.
+func hasRandomAccess(au [][]byte) bool {
+	for _, n := range au {
+		if len(n) > 0 && n[0]&0x1F == container.NalIDR {
+			return true
+		}
+	}
+	return false
+}
+
+// prependConfigNals puts a parameter set ahead of the access unit when the unit
+// does not already start with one.
+func prependConfigNals(au [][]byte, sps, pps []byte) [][]byte {
+	if len(au) == 0 || au[0][0]&0x1F == container.NalSPS {
+		return au
+	}
+	return append([][]byte{append([]byte(nil), sps...), append([]byte(nil), pps...)}, au...)
 }
 
 // copyBytes returns a copy of b, or b itself when there is nothing to copy.
@@ -550,20 +686,21 @@ func copyBytes(b []byte) []byte {
 
 // --- track mapping ---------------------------------------------------------
 
-// toHLS maps a subscription's track table to gohlslib tracks.
-func toHLS(trks []*stream.Track) (*gohlslib.Track, *gohlslib.Track, error) {
-	var vt, at *gohlslib.Track
+// toHLS maps a subscription's track table to gohlslib tracks. The SPS and PPS
+// come back alongside the video track because the muxer needs both uses of the
+// same bytes: in the codec declaration and in the bitstream.
+func toHLS(trks []*stream.Track) (vt, at *gohlslib.Track, sps, pps []byte, err error) {
 	for _, t := range trks {
 		p := t.Params
 		switch t.Codec {
 		case codecH264:
-			sps, err := hex.DecodeString(p["sps"])
+			sps, err = hex.DecodeString(p["sps"])
 			if err != nil || len(sps) == 0 {
-				return nil, nil, fmt.Errorf("hls: h264 track missing sps: %w", err)
+				return nil, nil, nil, nil, fmt.Errorf("hls: h264 track missing sps: %w", err)
 			}
-			pps, err := hex.DecodeString(p["pps"])
+			pps, err = hex.DecodeString(p["pps"])
 			if err != nil || len(pps) == 0 {
-				return nil, nil, fmt.Errorf("hls: h264 track missing pps: %w", err)
+				return nil, nil, nil, nil, fmt.Errorf("hls: h264 track missing pps: %w", err)
 			}
 			vt = &gohlslib.Track{
 				Codec:     &codecs.H264{SPS: sps, PPS: pps},
@@ -573,7 +710,8 @@ func toHLS(trks []*stream.Track) (*gohlslib.Track, *gohlslib.Track, error) {
 			rate, _ := strconv.Atoi(p["sampleRate"])
 			ch, _ := strconv.Atoi(p["numberOfChannels"])
 			if rate == 0 {
-				return nil, nil, errors.New("hls: aac track missing sampleRate")
+				err = errors.New("hls: aac track missing sampleRate")
+				return
 			}
 			at = &gohlslib.Track{
 				Codec: &codecs.MPEG4Audio{Config: mpeg4audio.AudioSpecificConfig{
@@ -587,11 +725,13 @@ func toHLS(trks []*stream.Track) (*gohlslib.Track, *gohlslib.Track, error) {
 			// Refusing rather than dropping the track is deliberate: a stream
 			// missing one codec plays back as video with no audio, which looks
 			// to the viewer like a working feed with a broken source.
-			return nil, nil, fmt.Errorf("hls: unsupported codec %s", t.Codec)
+			err = fmt.Errorf("hls: unsupported codec %s", t.Codec)
+			return
 		}
 	}
 	if vt == nil && at == nil {
-		return nil, nil, errors.New("hls: path has no tracks")
+		err = errors.New("hls: path has no tracks")
+		return
 	}
-	return vt, at, nil
+	return
 }
