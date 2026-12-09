@@ -204,7 +204,7 @@ func (n *Node) syncPeers() {
 		}
 		var remote NodeInfo
 		if json.NewDecoder(resp.Body).Decode(&remote) == nil && remote.NodeID != "" && remote.NodeID != n.cfg.NodeID {
-			if remote.Addr == "" {
+			if remote.Addr == "" || strings.HasPrefix(remote.Addr, ":") || strings.HasSuffix(remote.Addr, ":0") {
 				remote.Addr = peerAddr
 			}
 			remote.UpdatedAt = time.Now().UTC()
