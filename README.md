@@ -27,5 +27,6 @@ bash tools/lint/archgate.sh
 
 ## 文档
 
-- `docs/quickmedia-architecture.md` — 架构设计（分层与模块边界、Unit 零拷贝模型、插件注册表、协议分级 P0/P1/P2、里程碑 M0–M4）。
-- `attachments/YEJ-178-report.md` — ZLMediaKit 与 MediaMTX 对照调研报告。
+- `docs/user-manual.md` — 用户手册（安装部署、命令行参数、多协议推拉流、多节点集群、Web 控制台与安全策略）。
+- `docs/architecture-manual.md` — 架构手册（L0–L5 分层、Unit 零拷贝模型、插件注册表、Peer Mesh 集群与性能基线）。
+- `docs/index.html` — 在线文档主页（GitHub Pages）。

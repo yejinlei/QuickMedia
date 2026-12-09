@@ -210,7 +210,7 @@ func (s *Server) handlePlay(conn gosrt.Conn, pathName string) {
 
 // parseStreamID supports both simple ("publish:live/a", "read:live/a") and
 // SRT Access Control ("#!::r=live/a,m=publish" / "#!::r=live/a,m=request")
-// streamid conventions used by FFmpeg, OBS, and MediaMTX.
+// streamid conventions used by FFmpeg and OBS.
 func parseStreamID(sid string) (mode, pathName string) {
 	sid = strings.TrimSpace(sid)
 	if sid == "" {
