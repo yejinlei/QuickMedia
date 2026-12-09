@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -46,6 +47,7 @@ import (
 	"github.com/yejinlei/quickmedia/adapters/rtsp"
 	"github.com/yejinlei/quickmedia/adapters/srt"
 	"github.com/yejinlei/quickmedia/adapters/webtc"
+	"github.com/yejinlei/quickmedia/cluster"
 	"github.com/yejinlei/quickmedia/kernel/path"
 	"github.com/yejinlei/quickmedia/kernel/registry"
 	"github.com/yejinlei/quickmedia/transport"
@@ -80,6 +82,9 @@ type Config struct {
 	SRTLatency time.Duration
 	// LowLatencyHLS switches HLS to LL-HLS (fMP4/CMAF with 200ms parts).
 	LowLatencyHLS bool
+	// NodeID and ClusterPeers enable horizontal multi-node cascade pull.
+	NodeID       string
+	ClusterPeers string
 }
 
 // LoadConfig applies the defaults and then the flags. An empty address binds an
@@ -126,6 +131,8 @@ func LoadConfig() *Config {
 	flag.StringVar(&c.SRTAddr, "srt", c.SRTAddr, "SRT UDP listener address (empty disables SRT)")
 	flag.DurationVar(&c.SRTLatency, "srt-latency", c.SRTLatency, "SRT ARQ latency window")
 	flag.BoolVar(&c.LowLatencyHLS, "llhls", false, "enable Low-Latency HLS (fMP4/CMAF)")
+	flag.StringVar(&c.NodeID, "node-id", "", "unique cluster node ID (auto-generated if empty)")
+	flag.StringVar(&c.ClusterPeers, "cluster-peers", "", "comma-separated peer HTTP addresses (e.g. 10.0.0.2:8080,10.0.0.3:8080)")
 	flag.Parse()
 	return c
 }
@@ -185,11 +192,34 @@ func run(c *Config) (runResult, error) {
 	}
 
 	// HLS playlists and HTTP-FLV/WS-FLV both speak HTTP, so one mux and one
-	// listener serve them alongside Control API (/api/v1/), /metrics, and /ui/.
+	// listener serve them alongside Control API (/api/v1/), /metrics, /ui/, and /_cluster/.
+	var peers []string
+	for _, p := range strings.Split(c.ClusterPeers, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			peers = append(peers, p)
+		}
+	}
+	cnode := cluster.NewNode(mgr, cluster.Config{
+		NodeID:   c.NodeID,
+		SelfAddr: c.HTTPAddr,
+		Peers:    peers,
+	})
+	cnode.Start()
+
 	sec := NewSecurityManager(SecurityPolicy{})
+	flvHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".flv")
+		if p != "" && len(peers) > 0 {
+			_ = cnode.EnsurePulled(r.Context(), p)
+		}
+		hhttpflv.NewServer(mgr).ServeHTTP(w, r)
+	})
 	mux := http.NewServeMux()
-	mux.Handle("/", sec.Middleware(nil, hhttpflv.NewServer(mgr)))
+	mux.Handle("/", sec.Middleware(nil, flvHandler))
 	ctrlHandler := newControlHandler(mgr, sec, time.Now())
+	clusterHandler := cnode.Handler()
+	mux.Handle("/api/v1/cluster", clusterHandler)
+	mux.Handle("/_cluster/", clusterHandler)
 	mux.Handle("/api/v1/", ctrlHandler)
 	mux.Handle("/metrics", ctrlHandler)
 	mux.Handle("/ui/", newUIHandler())
@@ -269,7 +299,7 @@ func run(c *Config) (runResult, error) {
 	if srtSrv != nil {
 		closers = append(closers, func() { _ = srtSrv.Close() })
 	}
-	closers = append(closers, mgr.Close)
+	closers = append(closers, cnode.Close, mgr.Close)
 
 	return runResult{
 		RTSP:    rtspSrv.Addr(),

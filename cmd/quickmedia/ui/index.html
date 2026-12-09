@@ -113,6 +113,23 @@
     </div>
   </div>
 
+  <div class="section">
+    <h2>集群节点与跨节点流拓扑 (/api/v1/cluster)</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>节点 ID</th>
+          <th>角色</th>
+          <th>地址</th>
+          <th>当前发布流</th>
+        </tr>
+      </thead>
+      <tbody id="clusterBody">
+        <tr><td colspan="4" style="color:var(--muted);text-align:center">单机模式</td></tr>
+      </tbody>
+    </table>
+  </div>
+
   <div class="section" id="metricsBox" style="display:none">
     <h2>Prometheus 原始指标 (/metrics)</h2>
     <pre id="metricsPre">加载中...</pre>
@@ -199,11 +216,26 @@
 
     async function refreshAll() {
       try {
-        const [hRes, pRes, sRes] = await Promise.all([
+        const [hRes, pRes, sRes, cRes] = await Promise.all([
           fetch('/api/v1/health'),
           fetch('/api/v1/paths'),
           fetch('/api/v1/security'),
+          fetch('/api/v1/cluster'),
         ]);
+        if (cRes && cRes.ok) {
+          const c = await cRes.json();
+          const rows = [];
+          if (c.self) rows.push({ id: c.self.node_id, role: '本节点', addr: c.self.addr || location.host, paths: c.self.paths || [] });
+          (c.peers || []).forEach(p => rows.push({ id: p.node_id, role: 'Peer 节点', addr: p.addr, paths: p.paths || [] }));
+          document.getElementById('clusterBody').innerHTML = rows.map(r => `
+            <tr>
+              <td><strong>${r.id}</strong></td>
+              <td><span class="badge">${r.role}</span></td>
+              <td>${r.addr}</td>
+              <td>${r.paths.length ? r.paths.join(', ') : '<span style="color:var(--muted)">无</span>'}</td>
+            </tr>
+          `).join('');
+        }
         if (hRes.ok) {
           const h = await hRes.json();
           document.getElementById('uptimeText').textContent = `运行时长: ${h.uptime_sec}s`;
