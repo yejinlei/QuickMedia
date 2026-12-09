@@ -3,102 +3,311 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>QuickMedia 官方文档 — 用户手册 &amp; 架构手册</title>
+  <title>QuickMedia — 高性能多协议流媒体服务器</title>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
   <style>
     :root {
-      --bg: #0b1120; --sidebar: #0f172a; --card: #1e293b; --border: #334155;
-      --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --code-bg: #0f172a;
+      --bg: #070b14; --bg2: #0f172a; --card: rgba(30, 41, 59, 0.72);
+      --border: rgba(148, 163, 184, 0.18); --text: #e2e8f0; --muted: #94a3b8;
+      --accent: #38bdf8; --accent2: #818cf8; --green: #34d399;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); display: flex; min-height: 100vh; }
-    aside { width: 260px; background: var(--sidebar); border-right: 1px solid var(--border); padding: 24px 18px; position: fixed; top: 0; bottom: 0; left: 0; display: flex; flex-direction: column; gap: 18px; }
-    .brand { font-size: 20px; font-weight: 700; color: #fff; display: flex; align-items: center; gap: 8px; }
-    .brand span { color: var(--accent); }
-    .subtitle { font-size: 12px; color: var(--muted); margin-top: -10px; }
-    nav { display: flex; flex-direction: column; gap: 6px; }
-    nav button { text-align: left; background: transparent; color: var(--text); border: 1px solid transparent; padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 14px; font-weight: 500; transition: .15s; }
-    nav button:hover { background: var(--card); }
-    nav button.active { background: rgba(56,189,248,.14); border-color: rgba(56,189,248,.4); color: var(--accent); }
-    .links { margin-top: auto; font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 14px; }
-    .links a { color: var(--accent); text-decoration: none; }
-    .links a:hover { text-decoration: underline; }
-    main { margin-left: 260px; flex: 1; padding: 36px 48px; max-width: 1040px; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg); color: var(--text); min-height: 100vh;
+      background-image:
+        radial-gradient(ellipse 80% 50% at 50% -10%, rgba(56,189,248,0.18), transparent),
+        radial-gradient(ellipse 60% 40% at 85% 20%, rgba(129,140,248,0.14), transparent);
+    }
+    /* Top Navigation */
+    header {
+      position: sticky; top: 0; z-index: 50;
+      backdrop-filter: blur(14px); background: rgba(7, 11, 20, 0.78);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-wrap {
+      max-width: 1180px; margin: 0 auto; padding: 14px 24px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    }
+    .logo {
+      display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 800;
+      color: #fff; cursor: pointer; text-decoration: none; letter-spacing: -0.3px;
+    }
+    .logo-badge {
+      width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center;
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      color: #070b14; font-weight: 900; font-size: 15px;
+    }
+    .menu { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .menu button, .menu a {
+      background: transparent; border: 1px solid transparent; color: var(--muted);
+      padding: 8px 14px; border-radius: 8px; font-size: 14px; font-weight: 500;
+      cursor: pointer; text-decoration: none; transition: .18s;
+    }
+    .menu button:hover, .menu a:hover { color: #fff; background: rgba(255,255,255,0.06); }
+    .menu button.active {
+      color: var(--accent); background: rgba(56,189,248,0.12);
+      border-color: rgba(56,189,248,0.35);
+    }
+    .menu a.gh { border-color: var(--border); color: var(--text); }
+
+    /* Home Landing */
+    .container { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+    .hero { text-align: center; padding: 84px 0 56px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px;
+      border-radius: 999px; font-size: 12.5px; color: var(--accent);
+      background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.28);
+      margin-bottom: 22px;
+    }
+    .hero h1 {
+      font-size: clamp(36px, 5.5vw, 58px); font-weight: 800; line-height: 1.15;
+      letter-spacing: -1px; margin-bottom: 18px;
+      background: linear-gradient(135deg, #ffffff 20%, #7dd3fc 65%, #a5b4fc 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .hero p { max-width: 680px; margin: 0 auto 32px; font-size: 17px; line-height: 1.7; color: var(--muted); }
+    .cta-row { display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; }
+    .btn {
+      padding: 12px 24px; border-radius: 10px; font-size: 15px; font-weight: 600;
+      cursor: pointer; border: 1px solid var(--border); transition: .2s; text-decoration: none;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #0284c7, #4f46e5); border-color: transparent; color: #fff;
+      box-shadow: 0 8px 28px rgba(2,132,199,0.35);
+    }
+    .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 12px 32px rgba(2,132,199,0.48); }
+    .btn-secondary { background: var(--card); color: #fff; }
+    .btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
+
+    /* Metrics Strip */
+    .metrics {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 16px; margin: 12px 0 56px;
+    }
+    .metric {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 20px; text-align: center;
+    }
+    .metric .num { font-size: 28px; font-weight: 800; color: #fff; }
+    .metric .num span { color: var(--accent); }
+    .metric .desc { font-size: 13px; color: var(--muted); margin-top: 6px; }
+
+    /* Features */
+    .sec-title { font-size: 26px; font-weight: 700; text-align: center; margin-bottom: 10px; color: #fff; }
+    .sec-sub { text-align: center; color: var(--muted); font-size: 14.5px; margin-bottom: 32px; }
+    .features {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 18px; margin-bottom: 64px;
+    }
+    .feat {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 24px; transition: .2s;
+    }
+    .feat:hover { border-color: rgba(56,189,248,0.45); transform: translateY(-2px); }
+    .feat-icon { font-size: 24px; margin-bottom: 12px; }
+    .feat h3 { font-size: 16.5px; color: #fff; margin-bottom: 8px; }
+    .feat p { font-size: 13.8px; line-height: 1.68; color: var(--muted); }
+
+    /* Quickstart */
+    .quick {
+      background: var(--bg2); border: 1px solid var(--border); border-radius: 16px;
+      padding: 28px; margin-bottom: 64px;
+    }
+    .quick pre {
+      background: #070b14; border: 1px solid var(--border); border-radius: 10px;
+      padding: 16px 18px; overflow-x: auto; font-size: 13.5px; line-height: 1.7;
+      color: #cbd5e1; margin-top: 14px;
+    }
+
+    /* Docs Reader */
+    #docView { display: none; padding: 36px 0 72px; }
+    .doc-shell {
+      max-width: 960px; margin: 0 auto; background: rgba(15, 23, 42, 0.82);
+      border: 1px solid var(--border); border-radius: 16px; padding: 36px 44px;
+    }
     .doc h1 { font-size: 30px; margin-bottom: 16px; color: #fff; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
     .doc h2 { font-size: 21px; margin: 28px 0 12px; color: var(--accent); }
     .doc h3 { font-size: 16px; margin: 20px 0 8px; color: #f8fafc; }
-    .doc p { margin: 10px 0; line-height: 1.75; color: var(--text); }
-    .doc ul, .doc ol { margin: 10px 0 10px 22px; line-height: 1.75; }
+    .doc p { margin: 10px 0; line-height: 1.8; color: var(--text); }
+    .doc ul, .doc ol { margin: 10px 0 10px 22px; line-height: 1.8; }
     .doc blockquote { border-left: 3px solid var(--accent); background: rgba(56,189,248,.08); padding: 10px 16px; border-radius: 0 8px 8px 0; margin: 14px 0; color: #cbd5e1; }
-    .doc code { background: var(--card); padding: 2px 6px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; color: #7dd3fc; }
-    .doc pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; overflow-x: auto; margin: 14px 0; }
+    .doc code { background: #1e293b; padding: 2px 6px; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; color: #7dd3fc; }
+    .doc pre { background: #070b14; border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; overflow-x: auto; margin: 14px 0; }
     .doc pre code { background: transparent; padding: 0; color: #e2e8f0; }
     .doc table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px; }
     .doc th, .doc td { border: 1px solid var(--border); padding: 9px 12px; text-align: left; }
-    .doc th { background: var(--card); color: #f8fafc; }
-    .doc .mermaid { background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin: 16px 0; text-align: center; }
-    @media (max-width: 820px) {
-      aside { position: static; width: 100%; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
-      body { flex-direction: column; }
-      main { margin-left: 0; padding: 24px 18px; }
+    .doc th { background: #1e293b; color: #f8fafc; }
+    .doc .mermaid { background: #070b14; border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin: 16px 0; text-align: center; }
+
+    footer {
+      border-top: 1px solid var(--border); padding: 28px 24px; text-align: center;
+      color: var(--muted); font-size: 13px;
+    }
+    @media (max-width: 720px) {
+      .doc-shell { padding: 22px 18px; }
+      .hero { padding: 52px 0 36px; }
     }
   </style>
 </head>
 <body>
-  <aside>
-    <div class="brand">Quick<span>Media</span> Docs</div>
-    <div class="subtitle">高性能 · 易扩展 · 多协议流媒体服务器</div>
-    <nav>
-      <button id="btn-user" class="active" onclick="loadDoc('user')">📘 用户手册</button>
-      <button id="btn-arch" onclick="loadDoc('arch')">🏗️ 架构手册</button>
-    </nav>
-    <div class="links">
-      <a href="./user-manual.md" target="_blank">下载用户手册 (Markdown)</a>
-      <a href="./architecture-manual.md" target="_blank">下载架构手册 (Markdown)</a>
-      <a href="https://github.com/yejinlei/QuickMedia" target="_blank">GitHub 仓库 ↗</a>
+  <header>
+    <div class="nav-wrap">
+      <a class="logo" onclick="showView('home')">
+        <span class="logo-badge">QM</span>
+        QuickMedia
+      </a>
+      <nav class="menu">
+        <button id="nav-home" class="active" onclick="showView('home')">主页</button>
+        <button id="nav-user" onclick="showView('user')">用户手册</button>
+        <button id="nav-arch" onclick="showView('arch')">架构手册</button>
+        <a class="gh" href="https://github.com/yejinlei/QuickMedia" target="_blank">GitHub ↗</a>
+      </nav>
     </div>
-  </aside>
-  <main>
-    <article id="content" class="doc">正在加载文档...</article>
-  </main>
+  </header>
+
+  <div class="container">
+    <!-- Home View -->
+    <section id="homeView">
+      <div class="hero">
+        <div class="pill">Go 1.24+ 单二进制 · 零外部依赖 · 生产级流媒体引擎</div>
+        <h1>高性能、易扩展的<br />多协议流媒体服务器</h1>
+        <p>
+          专为<strong>浏览器超低延迟播放</strong>与<strong>广电弱网传输</strong>打造。内建 SRT、MPEG-TS、WebRTC、WS-FLV、LL-HLS、MoQ、RTSP/RTMP 全栈协议，支持多实例横向扩展与热更新安全治理。
+        </p>
+        <div class="cta-row">
+          <button class="btn btn-primary" onclick="showView('user')">📘 阅读用户手册</button>
+          <button class="btn btn-secondary" onclick="showView('arch')">🏗️ 探索架构手册</button>
+        </div>
+      </div>
+
+      <div class="metrics">
+        <div class="metric"><div class="num">193K<span> fps</span></div><div class="desc">500 路并发零拷贝扇出吞吐</div></div>
+        <div class="metric"><div class="num">0<span> B/op</span></div><div class="desc">广电 MPEG-TS 透传零内存分配</div></div>
+        <div class="metric"><div class="num">&gt; 1<span> GB/s</span></div><div class="desc">跨节点二进制 Unit 级联回源</div></div>
+        <div class="metric"><div class="num">0<span> 行</span></div><div class="desc">新增协议 / Codec 内核改动</div></div>
+      </div>
+
+      <h2 class="sec-title">核心能力矩阵</h2>
+      <p class="sec-sub">从广电弱网接入到浏览器毫秒级分发，单二进制开箱即用</p>
+
+      <div class="features">
+        <div class="feat">
+          <div class="feat-icon">⚡</div>
+          <h3>浏览器超低延迟</h3>
+          <p>原生支持 WebRTC (WHIP/WHEP)、WS-FLV、LL-HLS (fMP4/CMAF) 与下一代 MoQ 对象流，配合 AAC→Opus 轻量转码打通秒开体验。</p>
+        </div>
+        <div class="feat">
+          <div class="feat-icon">📡</div>
+          <h3>广电弱网传输</h3>
+          <p>内建纯 Go SRT（ARQ/NAK 抗丢包 + 加密）、标准 ISO 13818-1 MPEG-TS (UDP/组播)、Raw RTP、H.265 (HEVC) 与零解封装 TS 透传。</p>
+        </div>
+        <div class="feat">
+          <div class="feat-icon">🌐</div>
+          <h3>多实例横向扩展</h3>
+          <p>内置零依赖 Peer Mesh 流目录，支持 A 节点推流 → B 节点按需自动回源，具备 Singleflight 防雪崩与防环路保护。</p>
+        </div>
+        <div class="feat">
+          <div class="feat-icon">🧠</div>
+          <h3>零拷贝媒体内核</h3>
+          <p>L0 分级内存池 + L5 不可变引用计数 Unit 模型，严格单向依赖与 CI 架构门禁（archgate.sh）保障长期可维护性。</p>
+        </div>
+        <div class="feat">
+          <div class="feat-icon">📊</div>
+          <h3>内嵌可观测控制台</h3>
+          <p>访问 /ui/ 即可查看实时吞吐趋势、活跃流与集群拓扑，同时提供 REST Control API、Webhook 与 Prometheus /metrics。</p>
+        </div>
+        <div class="feat">
+          <div class="feat-icon">🛡️</div>
+          <h3>热更新安全治理</h3>
+          <p>支持推流/拉流 Token 白名单与 IP/CIDR 黑白名单，通过管理页面或 API 实时热生效，无需重启服务。</p>
+        </div>
+      </div>
+
+      <div class="quick">
+        <h3 style="color:#fff;font-size:18px;">30 秒快速启动</h3>
+        <pre><code># 1. 编译单二进制
+go build -o quickmedia ./cmd/quickmedia
+
+# 2. 启动双节点集群（A 节点推流，B 节点自动回源拉流）
+./quickmedia -node-id node-a -http :8080 -rtsp :8554 -srt :9000 -cluster-peers 127.0.0.1:8081
+./quickmedia -node-id node-b -http :8081 -rtsp :8555 -srt :9001 -cluster-peers 127.0.0.1:8080
+
+# 3. 打开 Web 可观测与管理控制台
+# http://127.0.0.1:8080/ui/</code></pre>
+      </div>
+    </section>
+
+    <!-- Docs View -->
+    <section id="docView">
+      <div class="doc-shell">
+        <article id="docContent" class="doc">正在加载文档...</article>
+      </div>
+    </section>
+  </div>
+
+  <footer>
+    QuickMedia · Apache-2.0 License · 高性能多协议流媒体服务器
+  </footer>
 
   <script>
     mermaid.initialize({ startOnLoad: false, theme: 'dark' });
 
     const DOCS = {
-      user: { file: './user-manual.md', btn: 'btn-user', title: 'QuickMedia 用户手册' },
-      arch: { file: './architecture-manual.md', btn: 'btn-arch', title: 'QuickMedia 架构手册' },
+      user: { file: './user-manual.md', title: 'QuickMedia — 用户手册' },
+      arch: { file: './architecture-manual.md', title: 'QuickMedia — 架构手册' },
     };
 
-    async function loadDoc(key) {
-      const cfg = DOCS[key] || DOCS.user;
-      document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
-      document.getElementById(cfg.btn).classList.add('active');
-      document.title = cfg.title;
-      history.replaceState(null, '', '#' + key);
+    async function showView(view) {
+      document.querySelectorAll('.menu button').forEach(b => b.classList.remove('active'));
+      const activeBtn = document.getElementById('nav-' + view);
+      if (activeBtn) activeBtn.classList.add('active');
 
-      const el = document.getElementById('content');
+      const homeEl = document.getElementById('homeView');
+      const docEl = document.getElementById('docView');
+
+      if (view === 'home') {
+        homeEl.style.display = 'block';
+        docEl.style.display = 'none';
+        document.title = 'QuickMedia — 高性能多协议流媒体服务器';
+        history.replaceState(null, '', '#home');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      homeEl.style.display = 'none';
+      docEl.style.display = 'block';
+      const cfg = DOCS[view] || DOCS.user;
+      document.title = cfg.title;
+      history.replaceState(null, '', '#' + view);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+
+      const content = document.getElementById('docContent');
+      content.innerHTML = '<p style="color:#94a3b8">正在加载文档...</p>';
       try {
         const res = await fetch(cfg.file);
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const md = await res.text();
-        el.innerHTML = marked.parse(md);
-        // Convert ```mermaid code blocks into renderable diagrams
-        el.querySelectorAll('pre code.language-mermaid').forEach(code => {
+        content.innerHTML = marked.parse(md);
+        content.querySelectorAll('pre code.language-mermaid').forEach(code => {
           const div = document.createElement('div');
           div.className = 'mermaid';
           div.textContent = code.textContent;
           code.parentElement.replaceWith(div);
         });
-        await mermaid.run({ nodes: el.querySelectorAll('.mermaid') });
+        await mermaid.run({ nodes: content.querySelectorAll('.mermaid') });
       } catch (err) {
-        el.innerHTML = '<h1>文档加载失败</h1><p>' + err.message + '</p>';
+        content.innerHTML = '<h1>文档加载失败</h1><p>' + err.message + '</p>';
       }
     }
 
-    const initial = location.hash === '#arch' ? 'arch' : 'user';
-    loadDoc(initial);
+    const hash = location.hash.replace('#', '');
+    if (hash === 'user' || hash === 'arch') {
+      showView(hash);
+    } else {
+      showView('home');
+    }
   </script>
 </body>
 </html>
