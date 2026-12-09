@@ -96,10 +96,15 @@ func TestSecurityAPIHotReloadAndEmbeddedUI(t *testing.T) {
 		t.Fatalf("valid token status = %d, want 200", rec.Code)
 	}
 
-	// Embedded Web UI at /ui/
+	// Embedded Web UI at /ui/ and multi-protocol player demo at /demo/
 	uiRec := httptest.NewRecorder()
 	newUIHandler().ServeHTTP(uiRec, httptest.NewRequest(http.MethodGet, "/ui/", nil))
 	if uiRec.Code != http.StatusOK || !strings.Contains(uiRec.Body.String(), "QuickMedia") {
 		t.Fatalf("unexpected /ui/ response: code=%d", uiRec.Code)
+	}
+	demoRec := httptest.NewRecorder()
+	newDemoHandler().ServeHTTP(demoRec, httptest.NewRequest(http.MethodGet, "/demo/", nil))
+	if demoRec.Code != http.StatusOK || !strings.Contains(demoRec.Body.String(), "WHEP") {
+		t.Fatalf("unexpected /demo/ response: code=%d", demoRec.Code)
 	}
 }

@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QuickMedia 多协议播放器 Demo</title>
+  <script src="https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+  <style>
+    :root { --bg: #0b1120; --card: #1e293b; --border: #334155; --text: #f1f5f9; --muted: #94a3b8; --accent: #38bdf8; --green: #22c55e; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); padding: 20px 24px; }
+    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 18px; flex-wrap: wrap; gap: 12px; }
+    header h1 { font-size: 19px; }
+    .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 18px; }
+    input, select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 13px; }
+    button { background: #0284c7; color: #fff; border: none; border-radius: 6px; padding: 8px 14px; font-size: 13px; cursor: pointer; font-weight: 600; }
+    button:hover { background: #0369a1; }
+    button.sec { background: var(--bg); border: 1px solid var(--border); color: var(--text); }
+    button.danger { background: #dc2626; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+    .player-card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .player-head { display: flex; justify-content: space-between; align-items: center; }
+    .player-head h3 { font-size: 15px; color: var(--accent); }
+    .stat { font-size: 12px; color: var(--green); }
+    video { width: 100%; height: 240px; background: #000; border-radius: 8px; object-fit: contain; }
+    .url-box { font-family: monospace; font-size: 11.5px; color: var(--muted); word-break: break-all; background: var(--bg); padding: 6px 8px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>🎬 QuickMedia 多协议播放器 Demo（同屏对比）</h1>
+    <div style="display:flex;gap:10px">
+      <a href="/ui/" style="color:var(--accent);text-decoration:none;font-size:13px;padding:7px 12px;border:1px solid var(--border);border-radius:6px">← 返回管理控制台</a>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <label style="font-size:13px;color:var(--muted)">流路径:</label>
+    <input id="streamPath" value="live/cam1" style="width:180px" placeholder="如 live/cam1" />
+    <select id="activeSelect" onchange="if(this.value) document.getElementById('streamPath').value=this.value">
+      <option value="">-- 选择当前在线流 --</option>
+    </select>
+    <input id="tokenInput" style="width:150px" placeholder="可选 Token" />
+    <button onclick="playAll()">▶ 四协议同屏播放</button>
+    <button class="danger" onclick="stopAll()">■ 全部停止</button>
+    <button class="sec" onclick="loadPaths()">刷新在线流</button>
+  </div>
+
+  <div class="grid">
+    <div class="player-card">
+      <div class="player-head">
+        <h3>1. WebRTC (WHEP 超低延迟)</h3>
+        <span class="stat" id="st-whep">待机</span>
+      </div>
+      <video id="v-whep" controls autoplay muted playsinline></video>
+      <div class="url-box" id="u-whep">-</div>
+      <div><button onclick="playWHEP()">播放 WHEP</button></div>
+    </div>
+
+    <div class="player-card">
+      <div class="player-head">
+        <h3>2. WS-FLV (WebSocket 低延迟)</h3>
+        <span class="stat" id="st-wsflv">待机</span>
+      </div>
+      <video id="v-wsflv" controls autoplay muted playsinline></video>
+      <div class="url-box" id="u-wsflv">-</div>
+      <div><button onclick="playFLV('wsflv')">播放 WS-FLV</button></div>
+    </div>
+
+    <div class="player-card">
+      <div class="player-head">
+        <h3>3. HTTP-FLV (经典低延迟)</h3>
+        <span class="stat" id="st-httpflv">待机</span>
+      </div>
+      <video id="v-httpflv" controls autoplay muted playsinline></video>
+      <div class="url-box" id="u-httpflv">-</div>
+      <div><button onclick="playFLV('httpflv')">播放 HTTP-FLV</button></div>
+    </div>
+
+    <div class="player-card">
+      <div class="player-head">
+        <h3>4. HLS / LL-HLS (m3u8)</h3>
+        <span class="stat" id="st-hls">待机</span>
+      </div>
+      <video id="v-hls" controls autoplay muted playsinline></video>
+      <div class="url-box" id="u-hls">-</div>
+      <div><button onclick="playHLS()">播放 HLS</button></div>
+    </div>
+  </div>
+
+  <script>
+    let pc = null, flvPlayers = {}, hlsPlayer = null;
+
+    function getParams() {
+      const p = document.getElementById('streamPath').value.trim().replace(/^\/+/, '');
+      const tok = document.getElementById('tokenInput').value.trim();
+      const q = tok ? ('?token=' + encodeURIComponent(tok)) : '';
+      return { p, tok, q };
+    }
+
+    async function loadPaths() {
+      try {
+        const res = await fetch('/api/v1/paths');
+        if (!res.ok) return;
+        const data = await res.json();
+        const sel = document.getElementById('activeSelect');
+        sel.innerHTML = '<option value="">-- 选择当前在线流 --</option>';
+        (data.paths || []).forEach(x => {
+          const opt = document.createElement('option');
+          opt.value = x.Name;
+          opt.textContent = `${x.Name} (${x.State}, ${x.Subscribers}人)`;
+          sel.appendChild(opt);
+        });
+      } catch (e) {}
+    }
+
+    async function playWHEP() {
+      if (pc) { pc.close(); pc = null; }
+      const { p, tok } = getParams();
+      const url = `${location.origin}/whep?path=${encodeURIComponent(p)}${tok ? '&token=' + encodeURIComponent(tok) : ''}`;
+      document.getElementById('u-whep').textContent = 'POST ' + url;
+      const st = document.getElementById('st-whep');
+      st.textContent = '协商中...';
+      const t0 = performance.now();
+      try {
+        pc = new RTCPeerConnection();
+        pc.addTransceiver('video', { direction: 'recvonly' });
+        pc.addTransceiver('audio', { direction: 'recvonly' });
+        pc.ontrack = (ev) => {
+          const v = document.getElementById('v-whep');
+          if (v.srcObject !== ev.streams[0]) {
+            v.srcObject = ev.streams[0];
+            st.textContent = `已播放 (首屏 ${Math.round(performance.now() - t0)}ms)`;
+          }
+        };
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        const headers = { 'Content-Type': 'application/sdp' };
+        if (tok) headers['Authorization'] = 'Bearer ' + tok;
+        const resp = await fetch(url, { method: 'POST', headers, body: offer.sdp });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const answer = await resp.text();
+        await pc.setRemoteDescription({ type: 'answer', sdp: answer });
+      } catch (err) {
+        st.textContent = '失败: ' + err.message;
+      }
+    }
+
+    function playFLV(kind) {
+      if (flvPlayers[kind]) { flvPlayers[kind].destroy(); delete flvPlayers[kind]; }
+      const { p, q } = getParams();
+      const wsOrigin = location.origin.replace(/^http/, 'ws');
+      const url = (kind === 'wsflv' ? wsOrigin : location.origin) + '/' + p + '.flv' + q;
+      document.getElementById('u-' + kind).textContent = url;
+      const st = document.getElementById('st-' + kind);
+      if (!window.mpegts || !mpegts.getFeatureList().mseLivePlayback) {
+        st.textContent = '浏览器不支持 MSE';
+        return;
+      }
+      const t0 = performance.now();
+      st.textContent = '连接中...';
+      const player = mpegts.createPlayer({ type: 'flv', isLive: true, url });
+      const v = document.getElementById('v-' + kind);
+      player.attachMediaElement(v);
+      player.load();
+      player.play();
+      v.onplaying = () => { st.textContent = `已播放 (首屏 ${Math.round(performance.now() - t0)}ms)`; };
+      flvPlayers[kind] = player;
+    }
+
+    function playHLS() {
+      if (hlsPlayer) { hlsPlayer.destroy(); hlsPlayer = null; }
+      const { p, q } = getParams();
+      const url = `${location.origin}/live/${p}/index.m3u8${q}`;
+      document.getElementById('u-hls').textContent = url;
+      const st = document.getElementById('st-hls');
+      const v = document.getElementById('v-hls');
+      const t0 = performance.now();
+      st.textContent = '加载中...';
+      v.onplaying = () => { st.textContent = `已播放 (首屏 ${Math.round(performance.now() - t0)}ms)`; };
+      if (window.Hls && Hls.isSupported()) {
+        hlsPlayer = new Hls({ lowLatencyMode: true });
+        hlsPlayer.loadSource(url);
+        hlsPlayer.attachMedia(v);
+      } else {
+        v.src = url;
+      }
+    }
+
+    function playAll() { playWHEP(); playFLV('wsflv'); playFLV('httpflv'); playHLS(); }
+    function stopAll() {
+      if (pc) { pc.close(); pc = null; }
+      Object.values(flvPlayers).forEach(p => p.destroy());
+      flvPlayers = {};
+      if (hlsPlayer) { hlsPlayer.destroy(); hlsPlayer = null; }
+      ['whep', 'wsflv', 'httpflv', 'hls'].forEach(k => {
+        const v = document.getElementById('v-' + k);
+        v.pause(); v.srcObject = null; v.removeAttribute('src'); v.load();
+        document.getElementById('st-' + k).textContent = '已停止';
+      });
+    }
+
+    loadPaths();
+  </script>
+</body>
+</html>

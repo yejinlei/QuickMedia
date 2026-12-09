@@ -232,6 +232,7 @@ func run(c *Config) (runResult, error) {
 	mux.Handle("/api/v1/", ctrlHandler)
 	mux.Handle("/metrics", ctrlHandler)
 	mux.Handle("/ui/", newUIHandler())
+	mux.Handle("/demo/", newDemoHandler())
 	// HLS is keyed by its first path segment, so the mount prefix has to be
 	// removed before the adapter sees the URL: otherwise /live/stream/index.m3u8
 	// would serve the path named "live" rather than "stream", and the server
