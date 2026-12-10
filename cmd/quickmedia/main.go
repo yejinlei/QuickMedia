@@ -135,8 +135,15 @@ func LoadConfig() *Config {
 	flag.BoolVar(&c.LowLatencyHLS, "llhls", false, "enable Low-Latency HLS (fMP4/CMAF)")
 	flag.StringVar(&c.NodeID, "node-id", "", "unique cluster node ID (auto-generated if empty)")
 	flag.StringVar(&c.ClusterPeers, "cluster-peers", "", "comma-separated peer HTTP addresses (e.g. 10.0.0.2:8080,10.0.0.3:8080)")
+	var configFile string
+	flag.StringVar(&configFile, "config", "", "optional JSON config file (see config.example.json)")
 	flag.StringVar(&c.SecurityFile, "security-file", "", "optional JSON file to persist security policies")
 	flag.Parse()
+	if configFile != "" {
+		if err := applyConfigFile(configFile, c); err != nil {
+			log.Fatalf("load config %s: %v", configFile, err)
+		}
+	}
 	return c
 }
 

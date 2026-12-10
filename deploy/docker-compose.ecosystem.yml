@@ -1,0 +1,39 @@
+# QuickMedia + QuickRelay + QuickMeet 联合生态编排示例
+# 前提：三个仓库位于同一父目录下 (../QuickRelay, ../QuickMeet, .)
+services:
+  quickrelay:
+    build: ../QuickRelay
+    container_name: quickrelay-stun-turn
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+    restart: unless-stopped
+
+  quickmedia:
+    build: .
+    container_name: quickmedia-hub
+    command:
+      - -node-id=hub-01
+      - -http=:8080
+      - -rtsp=:8554
+      - -rtmp=:1935
+      - -srt=:9000
+      - -stun=stun:quickrelay:3478
+    ports:
+      - "8080:8080"
+      - "8554:8554"
+      - "1935:1935"
+      - "9000:9000/udp"
+    depends_on:
+      - quickrelay
+    restart: unless-stopped
+
+  quickmeet:
+    build: ../QuickMeet
+    container_name: quickmeet-sfu
+    ports:
+      - "8090:8080"
+    depends_on:
+      - quickrelay
+      - quickmedia
+    restart: unless-stopped

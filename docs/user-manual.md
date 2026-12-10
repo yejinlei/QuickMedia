@@ -156,3 +156,26 @@ go test ./...
 # 运行 100/500 路零拷贝扇出与 TS 透传性能基准
 go test -run=^$ -bench='BenchmarkFanout|BenchmarkTSPassthrough|BenchmarkCluster' -benchmem ./kernel/path ./adapters/mpegts ./cluster
 ```
+
+---
+
+## 7. 容器化与生态联合部署
+
+### 7.1 Docker Compose 一键启动双节点集群 + Prometheus
+```bash
+docker compose up -d --build
+# Node A 控制台: http://127.0.0.1:8080/ui/
+# Node B 控制台: http://127.0.0.1:8081/ui/
+# Prometheus:    http://127.0.0.1:9090/
+```
+
+### 7.2 使用 JSON 配置文件启动
+```bash
+cp config.example.json quickmedia.json
+./quickmedia -config quickmedia.json
+```
+
+### 7.3 三项目生态联合编排（QuickMedia + QuickRelay + QuickMeet）
+```bash
+docker compose -f deploy/docker-compose.ecosystem.yml up -d --build
+```
