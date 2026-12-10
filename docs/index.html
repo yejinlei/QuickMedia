@@ -177,7 +177,7 @@
         <div class="pill">Go 1.24+ 单二进制 · 零外部依赖 · 生产级流媒体引擎</div>
         <h1>高性能、易扩展的<br />多协议流媒体服务器</h1>
         <p>
-          专为<strong>浏览器超低延迟播放</strong>与<strong>广电弱网传输</strong>打造。内建 SRT、MPEG-TS、WebRTC、WS-FLV、LL-HLS、MoQ、RTSP/RTMP 全栈协议，支持多实例横向扩展与热更新安全治理。
+          专为<strong>浏览器超低延迟播放</strong>与<strong>广电弱网传输</strong>打造。内建 SRT、MPEG-TS、WebRTC、WS-FLV、LL-HLS、MoQ (`/moq`)、RTSP/RTMP 与 GB/T 28181 SIP 全栈协议，支持多实例横向扩展、DVR 录像回放与热更新安全治理。
         </p>
         <div class="cta-row">
           <button class="btn btn-primary" onclick="showView('user')">📘 阅读用户手册</button>
@@ -199,32 +199,32 @@
         <div class="feat">
           <div class="feat-icon">⚡</div>
           <h3>浏览器超低延迟</h3>
-          <p>原生支持 WebRTC (WHIP/WHEP)、WS-FLV、LL-HLS (fMP4/CMAF) 与下一代 MoQ 对象流，配合 AAC→Opus 轻量转码打通秒开体验。</p>
+          <p>原生支持 WebRTC (WHIP/WHEP)、WS-FLV、LL-HLS (fMP4/CMAF) 与 MoQ (`/moq`) 对象流，配合常驻流级 AAC→Opus 转码与四协议同屏 Demo (`/demo/`) 打通秒开体验。</p>
         </div>
         <div class="feat">
           <div class="feat-icon">📡</div>
-          <h3>广电弱网传输</h3>
-          <p>内建纯 Go SRT（ARQ/NAK 抗丢包 + 加密）、标准 ISO 13818-1 MPEG-TS (UDP/组播)、Raw RTP、H.265 (HEVC) 与零解封装 TS 透传。</p>
+          <h3>广电弱网与国标接入</h3>
+          <p>内建纯 Go SRT（Listener/Caller + ARQ/NAK + 加密）、ISO 13818-1 MPEG-TS、H.265 (HEVC)、零解封装 TS 透传、主动拉流代理及 GB/T 28181 SIP 核心。</p>
         </div>
         <div class="feat">
           <div class="feat-icon">🌐</div>
           <h3>多实例横向扩展</h3>
-          <p>内置零依赖 Peer Mesh 流目录，支持 A 节点推流 → B 节点按需自动回源，具备 Singleflight 防雪崩与防环路保护。</p>
+          <p>内置零依赖 Peer Mesh 与可插拔 Directory 接口（支持 NATS/etcd），A 节点推流 → B 节点按需级联回源，具备 Singleflight 防雪崩、防环路与边缘空闲自动回收。</p>
         </div>
         <div class="feat">
           <div class="feat-icon">🧠</div>
-          <h3>零拷贝媒体内核</h3>
-          <p>L0 分级内存池 + L5 不可变引用计数 Unit 模型，严格单向依赖与 CI 架构门禁（archgate.sh）保障长期可维护性。</p>
+          <h3>零拷贝内核与 DVR 录像</h3>
+          <p>L0 分级内存池 + L5 引用计数 Unit 模型，CI 架构门禁保障零内核污染；内置紧凑二进制 DVR 录像与时间点 Seek 关键帧回放。</p>
         </div>
         <div class="feat">
           <div class="feat-icon">📊</div>
-          <h3>内嵌可观测控制台</h3>
-          <p>访问 /ui/ 即可查看实时吞吐趋势、活跃流与集群拓扑，同时提供 REST Control API、Webhook 与 Prometheus /metrics。</p>
+          <h3>内嵌可观测与一键容器化</h3>
+          <p>提供 Web 控制台 (`/ui/`)、实时预览、Control API、Prometheus (`/metrics`)、JSON 配置文件 (`-config`) 及 Docker Compose 双节点集群编排。</p>
         </div>
         <div class="feat">
           <div class="feat-icon">🛡️</div>
-          <h3>热更新安全治理</h3>
-          <p>支持推流/拉流 Token 白名单与 IP/CIDR 黑白名单，通过管理页面或 API 实时热生效，无需重启服务。</p>
+          <h3>全协议热更新安全治理</h3>
+          <p>统一覆盖 HTTP 出口与 SRT 入口，支持推拉流 Token 白名单、IP/CIDR 黑白名单热生效与 `-security-file` 持久化落盘。</p>
         </div>
       </div>
 
