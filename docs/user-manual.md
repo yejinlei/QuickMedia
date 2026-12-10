@@ -190,3 +190,74 @@ cp config.example.json quickmedia.json
 ```bash
 docker compose -f deploy/docker-compose.ecosystem.yml up -d --build
 ```
+
+---
+
+## 8. 典型应用场景与实战配置
+
+### 场景 1：广电弱网跨公网回传 → 浏览器超低延迟观看
+- **适用业务**：户外赛事直播、新闻现场连线、无人机/移动编码器跨公网推流，观众端要求浏览器毫秒级首屏。
+- **推荐链路**：编码器/FFmpeg (**SRT**，ARQ 抗丢包) → QuickMedia → 浏览器 (**WebRTC WHEP** / **WS-FLV** / **LL-HLS**)。
+- **实战命令**：
+```bash
+# 1. 启动服务（开启 SRT 120ms 抗丢包缓冲 + LL-HLS 兜底）
+./quickmedia -srt :9000 -srt-latency 120ms -http :8080 -llhls
+
+# 2. 现场编码器/FFmpeg 通过 SRT 推流
+ffmpeg -re -i live.mp4 -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \
+  -f mpegts "srt://<server>:9000?streamid=publish:live/event1&latency=120000"
+
+# 3. 浏览器打开四协议同屏 Demo 直接观看并对比延迟
+# http://<server>:8080/demo/  （选择 live/event1）
+```
+
+### 场景 2：多节点横向扩展（A 节点推流，B/C 节点万人并发拉流）
+- **适用业务**：单机带宽达到上限，需要将推流源站与边缘分发节点分离，实现水平扩容。
+- **推荐链路**：推流端 → **Node A (Origin)** → 无损二进制 `Unit` 级联回源（Singleflight 合并） → **Node B / C (Edge)** → 观众。
+- **实战命令**：
+```bash
+# 源站 Node A
+./quickmedia -node-id node-a -http :8080 -rtsp :8554 -srt :9000 -cluster-peers 10.0.0.2:8080
+
+# 边缘 Node B（观众连 Node B 拉流自动回源 Node A，无观众 15s 后自动释放回源带宽）
+./quickmedia -node-id node-b -http :8080 -rtsp :8554 -srt :9000 -cluster-peers 10.0.0.1:8080
+```
+
+### 场景 3：直播同步录像 + 浏览器点播拖动回看 + 实时封面截图
+- **适用业务**：在线教育、会议归档、慢直播回放与列表页实时缩略图封面。
+- **推荐链路**：实时推流 → `-recdir` 标准 faststart MP4 录像 → `GET /vod/<file>.mp4`（Range Seek）+ `GET /api/v1/snap?path=<name>`。
+- **实战命令**：
+```bash
+# 启动并指定录像目录
+./quickmedia -recdir ./recordings
+
+# 获取实时 JPEG 封面截图
+curl -o cover.jpg "http://127.0.0.1:8080/api/v1/snap?path=live/cam1"
+
+# 查询录像列表并在浏览器直接拖动点播
+curl http://127.0.0.1:8080/api/v1/recordings
+# 点播地址: http://127.0.0.1:8080/vod/rec1.mp4
+```
+
+### 场景 4：广电内网/专线多路 MPEG-TS 零 CPU 分发
+- **适用业务**：广电播控中心、内网大屏监控墙、多路高频码流（含 H.265/4K）转发。
+- **推荐链路**：UDP/组播 MPEG-TS 接入 → `PassthroughHub` 零解封装透传（`0 B/op`）→ **HTTP-TS / WS-TS** (`/ts/<path>.ts`) 或 UDP 组播输出。
+- **实战命令**：
+```bash
+# 通过 API 动态添加常驻主动拉流源（支持断线自动重连）
+curl -X POST http://127.0.0.1:8080/api/v1/pulls \
+  -H "Content-Type: application/json" \
+  -d '{"path":"live/tv1","source":"udp://0.0.0.0:5000"}'
+
+# 下游通过 HTTP-TS 或 WS-TS 拉流
+# http://127.0.0.1:8080/ts/live/tv1.ts
+# ws://127.0.0.1:8080/ts/live/tv1.ts
+```
+
+### 场景 5：公网防盗链与精细化访问控制
+- **适用业务**：付费直播、私有内网监控、防止未授权推流或恶意盗链拉流。
+- **推荐配置**：启用 `-security-file ./security.json` 持久化安全策略，在 `/ui/` 控制台或通过 `PUT /api/v1/security` 实时热更新 IP/CIDR 黑白名单与推拉流 Token（同时拦截 HTTP 出口与 SRT 入口），无需重启服务。
+
+### 场景 6：多人互动会议转大规模直播（生态联动）
+- **适用业务**：企业全员大会、在线峰会（台上多人低延迟互动，台下万人观看）。
+- **推荐链路**：**QuickRelay**（公网 STUN/TURN 穿透）+ **QuickMeet**（台上多人 WebRTC SFU 互动）→ 通过 WHIP/RTSP 推入 **QuickMedia** → 向台下观众分发 **WS-FLV / LL-HLS / DASH / WHEP**。
