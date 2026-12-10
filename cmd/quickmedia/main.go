@@ -93,6 +93,8 @@ type Config struct {
 	ClusterPeers string
 	// SecurityFile persists IP/Token security policies across restarts.
 	SecurityFile string
+	// RecDir is the directory for MP4 recordings and VOD playback.
+	RecDir string
 }
 
 // LoadConfig applies the defaults and then the flags. An empty address binds an
@@ -144,6 +146,7 @@ func LoadConfig() *Config {
 	var configFile string
 	flag.StringVar(&configFile, "config", "", "optional JSON config file (see config.example.json)")
 	flag.StringVar(&c.SecurityFile, "security-file", "", "optional JSON file to persist security policies")
+	flag.StringVar(&c.RecDir, "recdir", "./recordings", "directory for MP4 recordings and /vod/ playback")
 	flag.Parse()
 	if configFile != "" {
 		if err := applyConfigFile(configFile, c); err != nil {
@@ -248,6 +251,10 @@ func run(c *Config) (runResult, error) {
 	mux.Handle("/ts/", sec.Middleware(nil, mpegts.NewHTTPHandler(mgr)))
 	mux.Handle("/dash/", sec.Middleware(nil, dash.NewHTTPHandler(mgr, c.SegmentDur)))
 	mux.Handle("/fmp4/", sec.Middleware(nil, dash.NewHTTPFMP4Handler(mgr)))
+	vodHandler := newVODHandler(c.RecDir, rtspSrv.Addr())
+	mux.Handle("/vod/", sec.Middleware(nil, vodHandler))
+	mux.Handle("/api/v1/recordings", vodHandler)
+	mux.Handle("/api/v1/snap", vodHandler)
 	mux.Handle("/ui/", newUIHandler())
 	mux.Handle("/demo/", newDemoHandler())
 	// HLS is keyed by its first path segment, so the mount prefix has to be

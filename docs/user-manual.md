@@ -136,6 +136,9 @@ QuickMedia 内置零外部依赖的 **Peer Mesh**，只需配置 `-node-id` 与 
 - `GET /api/v1/cluster`：集群节点与流目录状态
 - `GET / POST / DELETE /api/v1/pulls`：动态管理常驻主动拉流代理（SRT Caller / UDP MPEG-TS，支持断线自动重连）
 - `GET / PUT /api/v1/security`：查询与热更新安全策略（统一作用于 HTTP-FLV / WS-FLV / HLS / SRT，配置 `-security-file` 可持久化落盘）
+- `GET /api/v1/recordings`：列出所有已录制的标准 MP4 文件
+- `GET /vod/<filename>.mp4`：标准 MP4 点播（原生支持 HTTP Range Seek 拖动进度条）
+- `GET /api/v1/snap?path=<name>`：实时抽帧截图（返回 `image/jpeg`）
 - `GET /metrics`：标准 Prometheus 指标（含活跃流、订阅者、吞吐、丢帧、安全拦截、Goroutine 数）
 
 ### 5.3 安全策略示例（API 热更新）
