@@ -97,6 +97,8 @@ ffplay rtmp://127.0.0.1:1935/live/cam1
 - **WebRTC (WHEP / WHIP)**：
   - 拉流：`POST http://127.0.0.1:8080/whep?path=live/cam1`（Body 为 SDP Offer）
   - 推流：`POST http://127.0.0.1:8080/whip?path=live/cam1`（Body 为 SDP Offer）
+- **MoQ (Media-over-QUIC 对象流)**：
+  - 拉流：`GET http://127.0.0.1:8080/moq?path=live/cam1`（兼容 HTTP/2 & HTTP/3 流式传输，支持安全 Token 鉴权）
 
 ---
 
