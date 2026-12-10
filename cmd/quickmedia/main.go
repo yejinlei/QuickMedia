@@ -28,11 +28,13 @@ import (
 	"syscall"
 	"time"
 
+	_ "github.com/yejinlei/quickmedia/adapters/dash"
 	_ "github.com/yejinlei/quickmedia/adapters/gb28181"
 	_ "github.com/yejinlei/quickmedia/adapters/hls"
 	_ "github.com/yejinlei/quickmedia/adapters/httpflv"
 	_ "github.com/yejinlei/quickmedia/adapters/moq"
 	_ "github.com/yejinlei/quickmedia/adapters/mpegts"
+	_ "github.com/yejinlei/quickmedia/adapters/rist"
 	_ "github.com/yejinlei/quickmedia/adapters/rtmp"
 	_ "github.com/yejinlei/quickmedia/adapters/rtsp"
 	_ "github.com/yejinlei/quickmedia/adapters/srt"
@@ -42,9 +44,11 @@ import (
 	_ "github.com/yejinlei/quickmedia/container/h265"
 	_ "github.com/yejinlei/quickmedia/container/opus"
 
+	"github.com/yejinlei/quickmedia/adapters/dash"
 	"github.com/yejinlei/quickmedia/adapters/hls"
 	hhttpflv "github.com/yejinlei/quickmedia/adapters/httpflv"
 	"github.com/yejinlei/quickmedia/adapters/moq"
+	"github.com/yejinlei/quickmedia/adapters/mpegts"
 	"github.com/yejinlei/quickmedia/adapters/rtmp"
 	"github.com/yejinlei/quickmedia/adapters/rtsp"
 	"github.com/yejinlei/quickmedia/adapters/srt"
@@ -241,6 +245,8 @@ func run(c *Config) (runResult, error) {
 	mux.Handle("/api/v1/", ctrlHandler)
 	mux.Handle("/metrics", ctrlHandler)
 	mux.Handle("/moq", sec.Middleware(nil, moq.NewHTTPHandler(mgr)))
+	mux.Handle("/ts/", sec.Middleware(nil, mpegts.NewHTTPHandler(mgr)))
+	mux.Handle("/dash/", sec.Middleware(nil, dash.NewHTTPHandler(mgr, c.SegmentDur)))
 	mux.Handle("/ui/", newUIHandler())
 	mux.Handle("/demo/", newDemoHandler())
 	// HLS is keyed by its first path segment, so the mount prefix has to be

@@ -5,7 +5,7 @@
 ## 当前状态
 
 - **M0 骨架已完成**：L0 (`memory/`)、L1 (`transport/`)、L2 (`container/`)、L3 (`adapters/`)、L5 (`kernel/`) 分层落位，架构门禁 `tools/lint/archgate.sh` 强制单向依赖。
-- **已内建协议**：RTSP / RTSPS、RTMP / RTMPS、HTTP-FLV / WS-FLV、HLS / LL-HLS、WebRTC (WHIP/WHEP)、SRT（含 Caller 主动拉流与鉴权）、MPEG-TS（UDP/组播/TS 透传/Raw RTP）、MoQ（`/moq` 流式出口）、GB/T 28181（RFC 3261 SIP 核心）。
+- **已内建协议**：RTSP / RTSPS、RTMP / RTMPS、HTTP-FLV / WS-FLV、HTTP-TS / WS-TS、HLS / LL-HLS、MPEG-DASH (`/dash/`)、WebRTC (WHIP/WHEP)、SRT（Listener/Caller）、RIST（TR-06-1 NACK）、MPEG-TS（UDP/组播/TS 透传/Raw RTP）、MoQ（`/moq`）、GB/T 28181（RFC 3261 SIP 核心）。
 - **已内建编解码与能力**：H.264、H.265 (HEVC)、AAC、Opus、实时流级 AAC→Opus 转码、DVR 录像与 Seek 回放、动态主动拉流代理、多实例横向扩展（Peer Mesh + `Directory` 可插拔目录 + Singleflight 级联回源）。
 - **可观测与管理**：内嵌 Web 控制台 (`/ui/`)、四协议同屏播放 Demo (`/demo/`)、Control API (`/api/v1/*`)、Prometheus (`/metrics`)、热更新安全策略（IP/CIDR + 推拉流 Token + 持久化）。
 
