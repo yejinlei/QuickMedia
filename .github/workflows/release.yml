@@ -25,6 +25,9 @@ jobs:
             goarch: amd64
             ext: ".exe"
           - goos: darwin
+            goarch: amd64
+            ext: ""
+          - goos: darwin
             goarch: arm64
             ext: ""
     steps:
@@ -37,8 +40,9 @@ jobs:
           CGO_ENABLED: "0"
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          EXT: ${{ matrix.ext }}
         run: |
-          out="quickmedia-${GOOS}-${GOARCH}${ext}"
+          out="quickmedia-${GOOS}-${GOARCH}${EXT}"
           go build -trimpath -ldflags="-s -w" -o "dist/${out}" ./cmd/quickmedia
         shell: bash
       - uses: actions/upload-artifact@v4
