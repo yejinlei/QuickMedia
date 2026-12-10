@@ -102,8 +102,9 @@ ffplay rtmp://127.0.0.1:1935/live/cam1
 - **HTTP-TS / WS-TS**：
   - HTTP-TS：`http://127.0.0.1:8080/ts/live/cam1.ts`
   - WS-TS：`ws://127.0.0.1:8080/ts/live/cam1.ts`
-- **MPEG-DASH (MPD)**：
-  - 清单：`http://127.0.0.1:8080/dash/live/cam1/manifest.mpd`
+- **MPEG-DASH / HTTP-fMP4**：
+  - DASH 清单：`http://127.0.0.1:8080/dash/live/cam1/manifest.mpd`
+  - HTTP-fMP4：`http://127.0.0.1:8080/fmp4/live/cam1.mp4`
 
 ---
 

@@ -247,6 +247,7 @@ func run(c *Config) (runResult, error) {
 	mux.Handle("/moq", sec.Middleware(nil, moq.NewHTTPHandler(mgr)))
 	mux.Handle("/ts/", sec.Middleware(nil, mpegts.NewHTTPHandler(mgr)))
 	mux.Handle("/dash/", sec.Middleware(nil, dash.NewHTTPHandler(mgr, c.SegmentDur)))
+	mux.Handle("/fmp4/", sec.Middleware(nil, dash.NewHTTPFMP4Handler(mgr)))
 	mux.Handle("/ui/", newUIHandler())
 	mux.Handle("/demo/", newDemoHandler())
 	// HLS is keyed by its first path segment, so the mount prefix has to be
