@@ -281,7 +281,7 @@ func run(c *Config) (runResult, error) {
 	if err != nil {
 		return nilResult, fmt.Errorf("http listener: %w", err)
 	}
-	httpSrv := &http.Server{Handler: mux}
+	httpSrv := &http.Server{Handler: compatMiddleware(mux)}
 	go func() {
 		_ = httpSrv.Serve(&httpListener{ln: ln})
 	}()
