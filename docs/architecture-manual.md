@@ -96,8 +96,10 @@ flowchart LR
 ## 6. 录像、转码、国标 SIP、拉流代理与安全可观测架构
 
 - **实时流级音频转码**（`container/transcode/stream.go`）：`LiveAACToOpus` 基于低延迟常驻管道将广电 ADTS AAC 实时转为 48 kHz Opus，打通浏览器 WebRTC 播放闭环。
+- **广电与自适应扩展**（`adapters/rist`、`adapters/dash`、`container/ertmp.go`）：支持 RIST Simple Profile（RFC 4585 NACK 重传）、MPEG-DASH (`/dash/`)、HTTP-fMP4 (`/fmp4/`)、HTTP-TS/WS-TS (`/ts/`) 及 Enhanced-RTMP (H.265/AV1 FourCC)。
+- **标准 MP4 录像、点播与抽帧截图**（`container/recorder/mp4.go`、`cmd/quickmedia/vod.go`）：支持 faststart MP4 无损录制、HTTP Range Seek 点播 (`/vod/`)、实时 JPEG 抽帧 (`/api/v1/snap`) 与旧录像自动清理。
+- **非标流容错层**（`container/sanitizer.go`、`cmd/quickmedia/compat.go`）：`TimestampSanitizer` 平滑修复非标编码器零/倒退/跳变时间戳；顶层中间件自动归一化异常多斜杠路径并统一放行 CORS 预检。
 - **GB/T 28181 SIP 核心**（`adapters/gb28181/sip.go`）：零外部依赖 RFC 3261 SIP 信令解析与响应构建，以 `registry.Adapter` 形态接入（`kernel/` diff = 0）。
-- **DVR 录像与时移回放**（`container/recorder`）：将内核 `Unit` 持久化为紧凑二进制录像段（`.qmr`），支持按时间戳精准 `Seek` 到关键帧起播。
 - **动态主动拉流代理**（`cmd/quickmedia/pullproxy.go`）：通过 `/api/v1/pulls` 动态管理 SRT Caller 与 UDP MPEG-TS 常驻拉流任务，内置自动重连。
 - **热更新安全引擎**（`cmd/quickmedia/security.go`）：基于读写锁 + 原子计数器实现 IP/CIDR 黑白名单与推流/拉流 Token 校验，统一覆盖 HTTP 出口与 SRT 入口，支持 `PUT /api/v1/security` 热更新与 `-security-file` 持久化落盘。
 - **可观测三件套**：

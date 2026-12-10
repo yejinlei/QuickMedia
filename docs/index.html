@@ -199,12 +199,12 @@
         <div class="feat">
           <div class="feat-icon">⚡</div>
           <h3>浏览器超低延迟</h3>
-          <p>原生支持 WebRTC (WHIP/WHEP)、WS-FLV、LL-HLS (fMP4/CMAF) 与 MoQ (`/moq`) 对象流，配合常驻流级 AAC→Opus 转码与四协议同屏 Demo (`/demo/`) 打通秒开体验。</p>
+          <p>原生支持 WebRTC (WHIP/WHEP)、WS-FLV、HTTP-FLV、HTTP-TS / WS-TS、HTTP-fMP4、LL-HLS、MPEG-DASH 与 MoQ (`/moq`)，配合常驻流级 AAC→Opus 转码与四协议同屏 Demo (`/demo/`)。</p>
         </div>
         <div class="feat">
           <div class="feat-icon">📡</div>
-          <h3>广电弱网与国标接入</h3>
-          <p>内建纯 Go SRT（Listener/Caller + ARQ/NAK + 加密）、ISO 13818-1 MPEG-TS、H.265 (HEVC)、零解封装 TS 透传、主动拉流代理及 GB/T 28181 SIP 核心。</p>
+          <h3>广电弱网与非标容错</h3>
+          <p>内建纯 Go SRT、RIST (TR-06-1 NACK)、Enhanced-RTMP (H.265/AV1)、MPEG-TS 透传与 GB/T 28181 SIP 核心；内置非标时间戳修复与 URL/CORS 兼容中间件。</p>
         </div>
         <div class="feat">
           <div class="feat-icon">🌐</div>
@@ -213,8 +213,8 @@
         </div>
         <div class="feat">
           <div class="feat-icon">🧠</div>
-          <h3>零拷贝内核与 DVR 录像</h3>
-          <p>L0 分级内存池 + L5 引用计数 Unit 模型，CI 架构门禁保障零内核污染；内置紧凑二进制 DVR 录像与时间点 Seek 关键帧回放。</p>
+          <h3>零拷贝内核 · MP4 录像点播 &amp; 截图</h3>
+          <p>L0 分级内存池 + L5 引用计数 Unit 模型；支持标准 faststart MP4 录像、HTTP Range Seek 点播 (`/vod/`)、实时 JPEG 抽帧截图 (`/api/v1/snap`) 与自动清理。</p>
         </div>
         <div class="feat">
           <div class="feat-icon">📊</div>
