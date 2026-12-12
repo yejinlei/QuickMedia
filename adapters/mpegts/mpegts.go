@@ -20,6 +20,7 @@ import (
 	"github.com/yejinlei/quickmedia/container"
 	"github.com/yejinlei/quickmedia/container/aac"
 	"github.com/yejinlei/quickmedia/container/h264"
+	"github.com/yejinlei/quickmedia/container/h265"
 	"github.com/yejinlei/quickmedia/kernel/path"
 	"github.com/yejinlei/quickmedia/kernel/registry"
 	"github.com/yejinlei/quickmedia/kernel/stream"
@@ -105,6 +106,13 @@ type Demuxer struct {
 
 	sps []byte
 	pps []byte
+
+	// hevc parameter sets, tracked separately from H.264 because the NAL header
+	// is 2 bytes and the type field is 6 bits (container.ParseAU would
+	// misclassify them as H.264 types).
+	vps  []byte
+	hsps []byte
+	hpps []byte
 
 	onTracks func([]*stream.Track) error
 	onUnit   func(*stream.Unit) error
@@ -336,6 +344,51 @@ func (d *Demuxer) emitPES(pb *pesBuf) error {
 		return d.onUnit(u)
 	}
 
+	if pb.codec == codecH265 {
+		// HEVC parameter sets are tracked with the 6-bit type of a 2-byte NAL
+		// header, not the 5-bit H.264 type container.ParseAU assumes.
+		avcc := container.ParseAnnexB(raw)
+		if len(avcc) == 0 {
+			return nil
+		}
+		nals := h265.SplitNals(avcc)
+		isKey := false
+		for _, nal := range nals {
+			if len(nal) < 2 {
+				continue
+			}
+			switch h265.NALType(nal[0]) {
+			case h265.NALVPS:
+				d.vps = append([]byte(nil), nal...)
+			case h265.NALSPS:
+				d.hsps = append([]byte(nil), nal...)
+			case h265.NALPPS:
+				d.hpps = append([]byte(nil), nal...)
+			}
+			if h265.IsKeyNAL(h265.NALType(nal[0])) {
+				isKey = true
+			}
+		}
+		if !d.tracksOK {
+			if err := d.maybePublishTracks(); err != nil {
+				return err
+			}
+		}
+		if !d.tracksOK {
+			return nil
+		}
+		u := stream.NewUnit(&stream.Unit{
+			TrackID: pb.track.ID,
+			Codec:   codecH265,
+			Kind:    stream.KindVideo,
+			Payload: avcc,
+			PTS:     pb.pts,
+			DTS:     pb.dts,
+			Key:     isKey,
+		})
+		return d.onUnit(u)
+	}
+
 	if pb.codec == codecAAC {
 		if !d.tracksOK {
 			if err := d.maybePublishTracks(); err != nil {
@@ -375,10 +428,8 @@ func (d *Demuxer) maybePublishTracks() error {
 		return nil
 	}
 	var tracks []*stream.Track
-	hasVideo := false
 	for _, pb := range d.pids {
 		if pb.codec == codecH264 {
-			hasVideo = true
 			if len(d.sps) == 0 || len(d.pps) == 0 {
 				return nil // wait for SPS/PPS
 			}
@@ -390,6 +441,24 @@ func (d *Demuxer) maybePublishTracks() error {
 				Params: map[string]string{
 					"sps": hex.EncodeToString(d.sps),
 					"pps": hex.EncodeToString(d.pps),
+				},
+			}
+			pb.track = t
+			tracks = append(tracks, t)
+		}
+		if pb.codec == codecH265 {
+			if len(d.vps) == 0 || len(d.hsps) == 0 || len(d.hpps) == 0 {
+				return nil // wait for VPS/SPS/PPS
+			}
+			t := &stream.Track{
+				ID:        stream.TrackID(len(tracks) + 1),
+				Codec:     codecH265,
+				Kind:      stream.KindVideo,
+				Timescale: container.Timescale,
+				Params: map[string]string{
+					"vps": hex.EncodeToString(d.vps),
+					"sps": hex.EncodeToString(d.hsps),
+					"pps": hex.EncodeToString(d.hpps),
 				},
 			}
 			pb.track = t
@@ -412,7 +481,7 @@ func (d *Demuxer) maybePublishTracks() error {
 			tracks = append(tracks, t)
 		}
 	}
-	if len(tracks) == 0 || (hasVideo && len(d.sps) == 0) {
+	if len(tracks) == 0 {
 		return nil
 	}
 	d.tracksOK = true
@@ -484,9 +553,18 @@ type Muxer struct {
 	hasVideo bool
 	hasAudio bool
 
-	// lastSPS/lastPPS remember the most recent parameter sets.
+	// lastSPS/lastPPS remember the most recent H.264 parameter sets.
 	lastSPS []byte
 	lastPPS []byte
+	// lastVPS/lastHSPS/lastHPPS remember the most recent HEVC parameter sets.
+	lastVPS  []byte
+	lastHSPS []byte
+	lastHPPS []byte
+	// videoStreamType is the PMT stream_type of the video elementary stream,
+	// 0x1b for H.264 and 0x24 for H.265. A muxer must not advertise an H.265
+	// elementary stream under the H.264 type: demuxers key their parser off
+	// that byte and would hand HEVC NAL units to an H.264 decoder.
+	videoStreamType byte
 	// aacSR/aacCh are derived from the first AAC unit's AudioSpecificConfig.
 	aacSR int
 	aacCh uint8
@@ -538,6 +616,22 @@ func (m *Muxer) InitFromTracks(tracks []*stream.Track) {
 					m.lastPPS = append([]byte(nil), b...)
 				}
 			}
+			if t.Codec == codecH265 {
+				m.videoStreamType = container.TSStreamTypeH265
+				if hexVPS := t.Params["vps"]; hexVPS != "" {
+					if b, err := hex.DecodeString(hexVPS); err == nil {
+						m.lastVPS = append([]byte(nil), b...)
+					}
+				}
+				if len(m.lastSPS) > 0 {
+					m.lastHSPS = m.lastSPS
+				}
+				if len(m.lastPPS) > 0 {
+					m.lastHPPS = m.lastPPS
+				}
+			} else {
+				m.videoStreamType = container.TSStreamTypeH264
+			}
 		case codecAAC:
 			if hexASC := t.Params["asc"]; hexASC != "" {
 				if b, err := hex.DecodeString(hexASC); err == nil && len(b) >= 2 {
@@ -548,10 +642,21 @@ func (m *Muxer) InitFromTracks(tracks []*stream.Track) {
 	}
 	// The subscriber hasn't seen a keyframe yet; the next video unit will
 	// prepend SPS/PPS (even if it's an inter-frame) and PAT/PMT will re-emit.
-	if len(m.lastSPS) > 0 && len(m.lastPPS) > 0 {
+	if m.isVideoStreamH265() {
+		if len(m.lastVPS) > 0 && len(m.lastHSPS) > 0 && len(m.lastHPPS) > 0 {
+			m.needKeyframePPS = true
+			m.needsPMT = true
+		}
+	} else if len(m.lastSPS) > 0 && len(m.lastPPS) > 0 {
 		m.needKeyframePPS = true
 		m.needsPMT = true
 	}
+}
+
+// isVideoStreamH265 reports whether this muxer emits an H.265 elementary
+// stream, which decides the PMT stream_type and the parameter sets to prepend.
+func (m *Muxer) isVideoStreamH265() bool {
+	return m.videoStreamType == container.TSStreamTypeH265
 }
 
 // WriteUnit multiplexes one kernel Unit into standard MPEG-TS packets.
@@ -561,6 +666,13 @@ func (m *Muxer) WriteUnit(u *stream.Unit) error {
 		if !m.hasVideo {
 			m.hasVideo = true
 			m.needsPMT = true
+		}
+		if m.videoStreamType == 0 {
+			if u.Codec == codecH265 {
+				m.videoStreamType = container.TSStreamTypeH265
+			} else {
+				m.videoStreamType = container.TSStreamTypeH264
+			}
 		}
 	case codecAAC:
 		if !m.hasAudio {
@@ -600,36 +712,67 @@ func (m *Muxer) WriteUnit(u *stream.Unit) error {
 		} else {
 			esData = u.Payload
 		}
-		// Capture SPS/PPS as they drift through. The Annex-B form already
+		// Capture parameter sets as they drift through. The Annex-B form already
 		// carries its own length-prefixed NALs, so ParseAU below will find
-		// them even without a reload; we still keep the pair for prepending.
-		for _, nal := range container.ParseAU(container.ParseAnnexB(esData)) {
-			if nal.Data == nil {
-				continue
+		// them even without a reload; we still keep them for prepending.
+		if m.videoStreamType == container.TSStreamTypeH265 {
+			for _, nal := range h265.SplitNals(container.ParseAnnexB(esData)) {
+				if len(nal) < 2 {
+					continue
+				}
+				switch h265.NALType(nal[0]) {
+				case h265.NALVPS:
+					m.lastVPS = append([]byte(nil), nal...)
+				case h265.NALSPS:
+					m.lastHSPS = append([]byte(nil), nal...)
+				case h265.NALPPS:
+					m.lastHPPS = append([]byte(nil), nal...)
+				}
 			}
-			nt := nal.Data[0] & 0x1F
-			switch nt {
-			case 7:
-				m.lastSPS = append([]byte(nil), nal.Data...)
-			case 8:
-				m.lastPPS = append([]byte(nil), nal.Data...)
+			// On every HEVC keyframe (and the first video unit after
+			// InitFromTracks) prepend a fresh VPS/SPS/PPS in Annex-B so a late
+			// subscriber can decode the first keyframe it sees.
+			if (u.Key || m.needKeyframePPS) && len(m.lastVPS) > 0 && len(m.lastHSPS) > 0 && len(m.lastHPPS) > 0 {
+				prefix := make([]byte, 0, 15+len(m.lastVPS)+len(m.lastHSPS)+len(m.lastHPPS)+len(esData))
+				prefix = append(prefix, 0, 0, 0, 1)
+				prefix = append(prefix, m.lastVPS...)
+				prefix = append(prefix, 0, 0, 0, 1)
+				prefix = append(prefix, m.lastHSPS...)
+				prefix = append(prefix, 0, 0, 0, 1)
+				prefix = append(prefix, m.lastHPPS...)
+				prefix = append(prefix, esData...)
+				esData = prefix
+				m.needKeyframePPS = false
 			}
-		}
-		// On every H.264 keyframe prepend a fresh SPS/PPS in Annex-B. Late
-		// subscribers don't know the stream started at all — they need to
-		// decode the first keyframe they see. We also prepend on the first
-		// video unit InitFromTracks set needKeyframePPS: the ring buffer head
-		// almost never lands on a keyframe, so without this demuxers would
-		// have to wait up to a full GOP for parameter sets to appear.
-		if (u.Key || m.needKeyframePPS) && len(m.lastSPS) > 0 && len(m.lastPPS) > 0 {
-			prefix := make([]byte, 0, 12+len(m.lastSPS)+len(m.lastPPS)+len(esData))
-			prefix = append(prefix, 0, 0, 0, 1)
-			prefix = append(prefix, m.lastSPS...)
-			prefix = append(prefix, 0, 0, 0, 1)
-			prefix = append(prefix, m.lastPPS...)
-			prefix = append(prefix, esData...)
-			esData = prefix
-			m.needKeyframePPS = false
+		} else {
+			for _, nal := range container.ParseAU(container.ParseAnnexB(esData)) {
+				if nal.Data == nil {
+					continue
+				}
+				nt := nal.Data[0] & 0x1F
+				switch nt {
+				case 7:
+					m.lastSPS = append([]byte(nil), nal.Data...)
+				case 8:
+					m.lastPPS = append([]byte(nil), nal.Data...)
+				}
+			}
+			// On every H.264 keyframe prepend a fresh SPS/PPS in Annex-B. Late
+			// subscribers don't know the stream started at all — they need to
+			// decode the first keyframe they see. We also prepend on the first
+			// video unit InitFromTracks set needKeyframePPS: the ring buffer head
+			// almost never lands on a keyframe, so without this demuxers would
+			// have to wait up to a full GOP for parameter sets to appear.
+			if (u.Key || m.needKeyframePPS) && len(m.lastSPS) > 0 && len(m.lastPPS) > 0 {
+				prefix := make([]byte, 0, 12+len(m.lastSPS)+len(m.lastPPS)+len(esData))
+				prefix = append(prefix, 0, 0, 0, 1)
+				prefix = append(prefix, m.lastSPS...)
+				prefix = append(prefix, 0, 0, 0, 1)
+				prefix = append(prefix, m.lastPPS...)
+				prefix = append(prefix, esData...)
+				esData = prefix
+				m.needKeyframePPS = false
+			}
 		}
 	case codecAAC:
 		pid = m.audioPID
@@ -774,7 +917,13 @@ func (m *Muxer) buildPMT() []byte {
 	var entries []entry
 	pcrPID := uint16(0x1FFF)
 	if m.hasVideo {
-		entries = append(entries, entry{container.TSStreamTypeH264, m.videoPID, 0})
+		st := m.videoStreamType
+		if st == 0 {
+			// Track discovery happened without InitFromTracks: default to the
+			// H.264 stream type rather than leaving an invalid PMT entry.
+			st = container.TSStreamTypeH264
+		}
+		entries = append(entries, entry{st, m.videoPID, 0})
 		pcrPID = m.videoPID
 	}
 	if m.hasAudio {

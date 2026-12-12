@@ -38,6 +38,11 @@ const flvAudioAACHeader byte = 0xAF
 // MP3, so writing it emits a stream every real player treats as audio.
 const flvVideoAVC byte = 0x07
 
+// flvVideoHEVC is the video codec id for H.265/HEVC, added by the enhanced
+// FLV extension. A HEVC picture written under the AVC id is read as H.264 and
+// fails to decode, so the field is a per-writer setting rather than a constant.
+const flvVideoHEVC byte = 0x0C
+
 // flvFrameKey is frame_type 1 (key) in the high four bits of the video tag's
 // first byte. A config record is always a key frame.
 const flvFrameKey byte = 0x10
@@ -82,14 +87,28 @@ const flvTimeOffset = 30 * 1000
 // unit without a lock: a sink writer is never shared between connections.
 type FLVWriter struct {
 	anchor time.Time
+	// codecID is the video codec id written into the tag's first byte. AVC is
+	// the historical default and the value every existing caller expects.
+	codecID byte
 }
 
-// NewFLVWriter builds a writer anchored to now.
-func NewFLVWriter() *FLVWriter { return &FLVWriter{anchor: time.Now().UTC()} }
+// NewFLVWriter builds an H.264 writer anchored to now.
+func NewFLVWriter() *FLVWriter {
+	return &FLVWriter{anchor: time.Now().UTC(), codecID: flvVideoAVC}
+}
 
-// NewFLVWriterAt anchors the writer to a caller-supplied reference time, which
-// makes output deterministic in tests.
-func NewFLVWriterAt(anchor time.Time) *FLVWriter { return &FLVWriter{anchor: anchor} }
+// NewFLVWriterAt anchors an H.264 writer to a caller-supplied reference time,
+// which makes output deterministic in tests.
+func NewFLVWriterAt(anchor time.Time) *FLVWriter {
+	return &FLVWriter{anchor: anchor, codecID: flvVideoAVC}
+}
+
+// NewFLVWriterHEVCAt builds a writer for H.265, anchored to a caller-supplied
+// reference time. The codec id is written into every video tag, and a HEVC
+// picture under the AVC id would be decoded as H.264 and refused.
+func NewFLVWriterHEVCAt(anchor time.Time) *FLVWriter {
+	return &FLVWriter{anchor: anchor, codecID: flvVideoHEVC}
+}
 
 // Pack emits the tags for one unit.
 //
@@ -118,12 +137,12 @@ func (w *FLVWriter) videoTagPacket(u *stream.Unit, pkt byte) registry.Frame {
 	body := make([]byte, 0, flvVideoHeader+len(u.Payload))
 
 	// frame_type occupies bits 4..7 and codec_id bits 0..3, so a key frame is
-	// 0x17 and an inter frame 0x27. frame_type is one field rather than two
-	// independent bits: OR-ing inter and key gives frame_type 3, which the spec
-	// does not define and which no player accepts.
-	head := flvVideoAVC | flvFrameInter
+	// 0x17 and an inter frame 0x27 for AVC, 0x1C/0x2C for HEVC. frame_type is
+	// one field rather than two independent bits: OR-ing inter and key gives
+	// frame_type 3, which the spec does not define and which no player accepts.
+	head := w.codecID | flvFrameInter
 	if IsVideoKey(u) {
-		head = flvVideoAVC | flvFrameKey
+		head = w.codecID | flvFrameKey
 	}
 	body = append(body, head)
 
@@ -218,6 +237,86 @@ func AVCSetupTag(sps, pps []byte) registry.Frame {
 	body = append(body, 0x01, byte(len(pps)>>8), byte(len(pps)))
 	body = append(body, pps...)
 	return registry.Frame{Data: body, Key: true, Config: true}
+}
+
+// HEVCSetupTag builds an HEVC decoder configuration record for FLV, the
+// packet-type-0 counterpart of AVCSetupTag.
+//
+// The record shape follows the enhanced FLV extension: frame_type 4 (key) |
+// codec_id 12 (HEVC) | packet_type 0 | three zero bytes, then the HEVC
+// decoder configuration record (ISO 14496-15) carrying VPS, SPS and PPS each
+// with a 16-bit length prefix. The three parameter sets are mandatory for a
+// decoder to start, so an empty one yields no tag rather than a broken one.
+//
+// The configuration record's header is a fixed 23-byte prefix (configuration
+// version, general profile/tier/level fields, and the array count), which is
+// why the body starts with 23 zero bytes before the first parameter-set array.
+func HEVCSetupTag(vps, sps, pps []byte) registry.Frame {
+	if len(vps) == 0 || len(sps) == 0 || len(pps) == 0 {
+		return registry.Frame{}
+	}
+	// The first parameter-set array is VPS (array_completeness 0x80 | NAL type 32),
+	// then SPS (type 33), then PPS (type 34), in the ISO 14496-15 mandated order.
+	body := []byte{
+		flvVideoHEVC | flvFrameKey, flvPacketSetup, 0, 0, 0,
+	}
+	// 23-byte configuration record header: configuration version, general
+	// profile/tier/level fields, and reserved bits, all left at their declared
+	// minimum. The arrays that follow are described by the next byte.
+	body = append(body, make([]byte, 23)...)
+	body = append(body, 0x03) // numOfArrays = 3
+	// Each array entry is array_completeness(1) | reserved(7) | NAL unit type(1),
+	// then a 16-bit length and the parameter set.
+	body = append(body, 32<<1, byte(len(vps)>>8), byte(len(vps)))
+	body = append(body, vps...)
+	body = append(body, 33<<1, byte(len(sps)>>8), byte(len(sps)))
+	body = append(body, sps...)
+	body = append(body, 34<<1, byte(len(pps)>>8), byte(len(pps)))
+	body = append(body, pps...)
+	return registry.Frame{Data: body, Key: true, Config: true}
+}
+
+// ParseHEVCSetupTag reads the VPS, SPS and PPS back out of an HEVC decoder
+// configuration record. It reports false when the body is a coded frame.
+func ParseHEVCSetupTag(tagBody []byte) (vps, sps, pps []byte, ok bool) {
+	if len(tagBody) < 5+23+3 || tagBody[0]&0x0F != flvVideoHEVC ||
+		tagBody[1] != flvPacketSetup {
+		return nil, nil, nil, false
+	}
+	// Skip the fixed configuration header: 23 bytes of profile/tier/level fields
+	// plus the numOfArrays byte, then the parameter-set arrays.
+	at := 5 + 23 + 1
+	for at < len(tagBody) {
+		if len(tagBody)-at < 3 {
+			return nil, nil, nil, false
+		}
+		nalType := (tagBody[at] >> 1) & 0x3F
+		n := int(tagBody[at+1])<<8 | int(tagBody[at+2])
+		at += 3
+		if n == 0 || n > len(tagBody)-at {
+			return nil, nil, nil, false
+		}
+		data := tagBody[at : at+n]
+		at += n
+		switch nalType {
+		case 32: // VPS
+			vps = data
+		case 33: // SPS
+			sps = data
+		case 34: // PPS
+			pps = data
+		}
+	}
+	if len(vps) == 0 || len(sps) == 0 || len(pps) == 0 {
+		return nil, nil, nil, false
+	}
+	return vps, sps, pps, true
+}
+
+// IsHEVCTagBody reports whether a tag body is an HEVC video body, which is how
+// a reader separates an HEVC stream from an AVC one on the same FLV path.
+func IsHEVCTagBody(tagBody []byte) bool {
+	return len(tagBody) > 0 && tagBody[0]&0x0F == flvVideoHEVC
 }
 
 // AACSequenceTag builds the AAC sequence start for FLV.
@@ -411,7 +510,13 @@ func ParseTagBody(tagBody []byte) ([]byte, bool) {
 	if len(tagBody) < flvVideoHeader+4 {
 		return nil, false
 	}
-	if tagBody[0]&0x0F != flvVideoAVC || !isFLVCodedPacket(tagBody[1]) {
+	// Both AVC (id 7) and HEVC (id 12) coded frames use the same five-byte
+	// header followed by AVCC-length-prefixed NALs. The codec id is what
+	// separates them, and accepting one when the other was expected is a
+	// misparse that yields garbage; ParseAVCSetupTag and ParseHEVCSetupTag
+	// already discriminate the config records the same way.
+	if (tagBody[0]&0x0F != flvVideoAVC && tagBody[0]&0x0F != flvVideoHEVC) ||
+		!isFLVCodedPacket(tagBody[1]) {
 		return nil, false
 	}
 	at := flvVideoHeader

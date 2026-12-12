@@ -19,6 +19,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -34,7 +35,6 @@ import (
 	_ "github.com/yejinlei/quickmedia/adapters/httpflv"
 	_ "github.com/yejinlei/quickmedia/adapters/moq"
 	_ "github.com/yejinlei/quickmedia/adapters/mpegts"
-	_ "github.com/yejinlei/quickmedia/adapters/rist"
 	_ "github.com/yejinlei/quickmedia/adapters/rtmp"
 	_ "github.com/yejinlei/quickmedia/adapters/rtsp"
 	_ "github.com/yejinlei/quickmedia/adapters/srt"
@@ -49,6 +49,7 @@ import (
 	hhttpflv "github.com/yejinlei/quickmedia/adapters/httpflv"
 	"github.com/yejinlei/quickmedia/adapters/moq"
 	"github.com/yejinlei/quickmedia/adapters/mpegts"
+	"github.com/yejinlei/quickmedia/adapters/rist"
 	"github.com/yejinlei/quickmedia/adapters/rtmp"
 	"github.com/yejinlei/quickmedia/adapters/rtsp"
 	"github.com/yejinlei/quickmedia/adapters/srt"
@@ -88,6 +89,11 @@ type Config struct {
 	// SRTAddr enables the SRT listener (e.g. ":9000"); empty disables SRT.
 	SRTAddr    string
 	SRTLatency time.Duration
+	// RISTAddr enables the RIST UDP listener (e.g. ":9710"); empty disables RIST.
+	// RIST carries no stream identifier, so the listener serves one publish path
+	// under RISTPublishPath.
+	RISTAddr        string
+	RISTPublishPath string
 	// LowLatencyHLS switches HLS to LL-HLS (fMP4/CMAF with 200ms parts).
 	LowLatencyHLS bool
 	// FMP4HLS switches HLS to fragmented MP4 (CMAF 2.0) segments. It is
@@ -108,21 +114,22 @@ type Config struct {
 // knowing which ports happen to be free.
 func LoadConfig() *Config {
 	c := &Config{
-		RTSPAddr:     ":8554",
-		RTMPAddr:     ":1935",
-		HTTPAddr:     ":8080",
-		RTPRTP:       ":8000",
-		RTPRTCP:      ":8001",
-		SegmentDur:   time.Second,
-		SegmentCount: 4,
-		HLSPrefix:    "/live/",
-		RingSize:     512,
-		Retain:       5 * time.Second,
-		Heartbeat:    10 * time.Second,
-		WHEPPath:     "/whep",
-		WHIPPath:     "/whip",
-		SRTAddr:      ":9000",
-		SRTLatency:   120 * time.Millisecond,
+		RTSPAddr:        ":8554",
+		RTMPAddr:        ":1935",
+		HTTPAddr:        ":8080",
+		RTPRTP:          ":8000",
+		RTPRTCP:         ":8001",
+		SegmentDur:      time.Second,
+		SegmentCount:    4,
+		HLSPrefix:       "/live/",
+		RingSize:        512,
+		Retain:          5 * time.Second,
+		Heartbeat:       10 * time.Second,
+		WHEPPath:        "/whep",
+		WHIPPath:        "/whip",
+		SRTAddr:         ":9000",
+		SRTLatency:      120 * time.Millisecond,
+		RISTPublishPath: "live/rist",
 	}
 	flag.StringVar(&c.RTSPAddr, "rtsp", c.RTSPAddr, "RTSP control port")
 	flag.StringVar(&c.RTMPAddr, "rtmp", c.RTMPAddr, "RTMP control port")
@@ -148,6 +155,8 @@ func LoadConfig() *Config {
 	flag.StringVar(&c.RTMPSKey, "rtmp-key", "", "RTMPS key (PEM)")
 	flag.StringVar(&c.SRTAddr, "srt", c.SRTAddr, "SRT UDP listener address (empty disables SRT)")
 	flag.DurationVar(&c.SRTLatency, "srt-latency", c.SRTLatency, "SRT ARQ latency window")
+	flag.StringVar(&c.RISTAddr, "rist", "", "RIST UDP listener address (empty disables RIST)")
+	flag.StringVar(&c.RISTPublishPath, "rist-path", c.RISTPublishPath, "kernel path a RIST publish session maps to")
 	flag.BoolVar(&c.LowLatencyHLS, "llhls", false, "enable Low-Latency HLS (fMP4/CMAF)")
 	flag.BoolVar(&c.FMP4HLS, "fmp4hls", false, "enable fragmented MP4 (CMAF 2.0) HLS segments")
 	flag.StringVar(&c.NodeID, "node-id", "", "unique cluster node ID (auto-generated if empty)")
@@ -170,8 +179,8 @@ func LoadConfig() *Config {
 // configured address binds an ephemeral port: the test that starts the binary
 // needs to know which port it will dial, and no other caller needs this at all.
 type runResult struct {
-	// RTSP, RTMP, HTTP and SRT are the addresses to connect to, host:port.
-	RTSP, RTMP, HTTP, SRT string
+	// RTSP, RTMP, HTTP, SRT and RIST are the addresses to connect to, host:port.
+	RTSP, RTMP, HTTP, SRT, RIST string
 	// Closers tear everything down, newest listener first.
 	Closers []func()
 }
@@ -271,13 +280,26 @@ func run(c *Config) (runResult, error) {
 	mux := http.NewServeMux()
 	mux.Handle("/", sec.Middleware(nil, flvHandler))
 	isWHIP := func(r *http.Request) bool { return r.URL.Path == c.WHIPPath || r.URL.Path == c.WHIPPath+"/" }
-	ctrlHandler := newControlHandler(mgr, sec, time.Now())
 	clusterHandler := cnode.Handler()
-	mux.Handle("/api/v1/cluster", sec.IPMiddleware(clusterHandler))
-	mux.Handle("/api/v1/pulls", sec.IPMiddleware(http.HandlerFunc(pullMgr.handlePullsAPI)))
-	mux.Handle("/_cluster/", sec.IPMiddleware(clusterHandler))
-	mux.Handle("/api/v1/", sec.IPMiddleware(ctrlHandler))
-	mux.Handle("/metrics", sec.IPMiddleware(ctrlHandler))
+	// The management plane is gated by the admin token, not the media tokens.
+	// A push or pull credential can start a stream; it must not be able to
+	// rewrite the security policy, read cluster control or scrape metrics, so
+	// every endpoint that mutates or reveals server state sits behind
+	// AdminMiddleware. The security policy endpoint is included: the admin token
+	// it configures is exactly the credential that gates it, so a caller without
+	// the current admin token cannot lock the server out.
+	// The control handler is built after SRT/RIST bind so their live session
+	// metrics can be captured. ServeMux keeps the handler pointer it is given,
+	// so the mux routes through this variable, which is set once SRT/RIST are
+	// up. Until then a request would nil-deref, but the HTTP listener is not
+	// serving until run() returns, so no request can observe the unset state.
+	var ctrlHandler http.Handler
+	serveCtrl := func(w http.ResponseWriter, r *http.Request) { ctrlHandler.ServeHTTP(w, r) }
+	mux.Handle("/api/v1/cluster", sec.AdminMiddleware(clusterHandler))
+	mux.Handle("/api/v1/pulls", sec.AdminMiddleware(http.HandlerFunc(pullMgr.handlePullsAPI)))
+	mux.Handle("/_cluster/", sec.AdminMiddleware(clusterHandler))
+	mux.Handle("/api/v1/", sec.AdminMiddleware(http.HandlerFunc(serveCtrl)))
+	mux.Handle("/metrics", sec.AdminMiddleware(http.HandlerFunc(serveCtrl)))
 	mux.Handle("/moq", sec.Middleware(nil, moq.NewHTTPHandler(mgr)))
 	mux.Handle("/ts/", sec.Middleware(nil, mpegts.NewHTTPHandler(mgr)))
 	mux.Handle("/dash/", sec.Middleware(nil, dash.NewHTTPHandler(mgr, c.SegmentDur)))
@@ -371,14 +393,65 @@ func run(c *Config) (runResult, error) {
 		srtAddr = srtSrv.Addr()
 	}
 
+	var (
+		ristSrv  *rist.Server
+		ristAddr string
+	)
+	if c.RISTAddr != "" {
+		ristSrv, err = rist.StartServer(context.Background(), mgr, rist.ServerConfig{
+			Addr:        c.RISTAddr,
+			PublishPath: c.RISTPublishPath,
+			AuthFunc: func(mode, pathName, remoteAddr, token string) bool {
+				if mode == "publish" {
+					return sec.CheckPublish(remoteAddr, token)
+				}
+				return sec.CheckPlay(remoteAddr, token)
+			},
+		})
+		if err != nil {
+			return nilResult, fmt.Errorf("rist listener: %w", err)
+		}
+		ristAddr = ristSrv.Addr()
+	}
+
+	// The control handler needs the transport servers for their live session
+	// metrics, so it is built here, after SRT/RIST are bound. The providers are
+	// closures over the servers, keeping newControlHandler's test signature free
+	// of transport types.
+	var ctrlProviders []func(io.Writer)
+	if srtSrv != nil {
+		srtSrv := srtSrv
+		ctrlProviders = append(ctrlProviders, func(w io.Writer) {
+			st := srtSrv.Stats()
+			fmt.Fprintf(w, "# HELP quickmedia_srt_sessions_active Currently active SRT sessions.\n")
+			fmt.Fprintf(w, "# TYPE quickmedia_srt_sessions_active gauge\n")
+			fmt.Fprintf(w, "quickmedia_srt_sessions_active %d\n", st.ActiveSessions)
+			fmt.Fprintf(w, "# HELP quickmedia_srt_connections_rejected_total SRT connections rejected by policy.\n")
+			fmt.Fprintf(w, "# TYPE quickmedia_srt_connections_rejected_total counter\n")
+			fmt.Fprintf(w, "quickmedia_srt_connections_rejected_total %d\n", st.Rejected)
+		})
+	}
+	if ristSrv != nil {
+		ristSrv := ristSrv
+		ctrlProviders = append(ctrlProviders, func(w io.Writer) {
+			sessions := ristSrv.Stats()
+			fmt.Fprintf(w, "# HELP quickmedia_rist_sessions RIST sessions by state.\n")
+			fmt.Fprintf(w, "# TYPE quickmedia_rist_sessions gauge\n")
+			for _, st := range sessions {
+				fmt.Fprintf(w, "quickmedia_rist_sessions{remote=%q,state=%q} 1\n", st.RemoteAddr, st.State.String())
+			}
+		})
+	}
+	ctrlHandler = newControlHandler(mgr, sec, time.Now(), ctrlProviders...)
+
 	// Every address here is what the listener bound to, not what was
 	// configured. The protocol suffix reports which variants are
 	// actually listening, so an operator can tell at a glance that the
 	// cert flags were picked up rather than silently ignored.
-	log.Printf("QuickMedia ready: rtsp %s (%s), rtmp %s (%s), http %s, srt %s (adapters: %s)",
+	log.Printf("QuickMedia ready: rtsp %s (%s), rtmp %s (%s), http %s, srt %s, rist %s (adapters: %s)",
 		rtspSrv.Addr(), tlsName("RTSP", "RTSPS", rtspTLS),
 		rtmpLn.Addr(), tlsName("RTMP", "RTMPS", rtmpTLS),
-		ln.Addr(), srtAddr, registry.Names(registry.TAdapter))
+		ln.Addr(), srtAddr, ristAddr, registry.Names(registry.TAdapter))
 
 	closers := []func(){
 		func() {
@@ -394,6 +467,9 @@ func run(c *Config) (runResult, error) {
 	if srtSrv != nil {
 		closers = append(closers, func() { _ = srtSrv.Close() })
 	}
+	if ristSrv != nil {
+		closers = append(closers, func() { _ = ristSrv.Close() })
+	}
 	closers = append(closers, pullMgr.Close, cnode.Close, mgr.Close)
 
 	return runResult{
@@ -401,6 +477,7 @@ func run(c *Config) (runResult, error) {
 		RTMP:    rtmpLn.Addr(),
 		HTTP:    ln.Addr(),
 		SRT:     srtAddr,
+		RIST:    ristAddr,
 		Closers: closers,
 	}, nil
 }

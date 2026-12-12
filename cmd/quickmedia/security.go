@@ -22,6 +22,11 @@ type SecurityPolicy struct {
 	PublishTokens []string `json:"publish_tokens"`
 	// PlayTokens lists allowed tokens/users for playing (empty = allow all).
 	PlayTokens []string `json:"play_tokens"`
+	// AdminTokens lists tokens allowed on the management plane: the Control API,
+	// the security policy endpoint, metrics, and cluster control
+	// (empty = allow all). Keeping it separate from the push and pull lists is
+	// what stops a camera-side token from being able to rewrite the policy.
+	AdminTokens []string `json:"admin_tokens"`
 	// AllowIPs lists allowed client IPs or CIDRs (empty = allow all except DenyIPs).
 	AllowIPs []string `json:"allow_ips"`
 	// DenyIPs lists blocked client IPs or CIDRs (always takes precedence).
@@ -33,22 +38,25 @@ type SecurityStats struct {
 	IPDenied      int64 `json:"ip_denied"`
 	PublishDenied int64 `json:"publish_denied"`
 	PlayDenied    int64 `json:"play_denied"`
+	AdminDenied   int64 `json:"admin_denied"`
 }
 
-// SecurityManager evaluates IP/CIDR and publish/play token rules safely across
-// concurrent requests and supports live updates via the Control API.
+// SecurityManager evaluates IP/CIDR and publish/play/admin token rules safely
+// across concurrent requests and supports live updates via the Control API.
 type SecurityManager struct {
 	mu       sync.RWMutex
 	policy   SecurityPolicy
 	filePath string
 	pubSet   map[string]struct{}
 	playSet  map[string]struct{}
+	adminSet map[string]struct{}
 	allow    []*net.IPNet
 	deny     []*net.IPNet
 
 	ipDenied      atomic.Int64
 	publishDenied atomic.Int64
 	playDenied    atomic.Int64
+	adminDenied   atomic.Int64
 }
 
 // NewSecurityManager creates a SecurityManager with an initial policy.
@@ -129,6 +137,12 @@ func (sm *SecurityManager) Update(p SecurityPolicy) error {
 			playSet[t] = struct{}{}
 		}
 	}
+	adminSet := make(map[string]struct{}, len(p.AdminTokens))
+	for _, t := range p.AdminTokens {
+		if t = strings.TrimSpace(t); t != "" {
+			adminSet[t] = struct{}{}
+		}
+	}
 	allow := parseCIDRs(p.AllowIPs)
 	deny := parseCIDRs(p.DenyIPs)
 
@@ -171,6 +185,7 @@ func (sm *SecurityManager) Update(p SecurityPolicy) error {
 	sm.policy = p
 	sm.pubSet = pubSet
 	sm.playSet = playSet
+	sm.adminSet = adminSet
 	sm.allow = allow
 	sm.deny = deny
 	sm.mu.Unlock()
@@ -190,6 +205,7 @@ func (sm *SecurityManager) Stats() SecurityStats {
 		IPDenied:      sm.ipDenied.Load(),
 		PublishDenied: sm.publishDenied.Load(),
 		PlayDenied:    sm.playDenied.Load(),
+		AdminDenied:   sm.adminDenied.Load(),
 	}
 }
 
@@ -275,6 +291,26 @@ func (sm *SecurityManager) CheckPlay(remoteAddr, token string) bool {
 	return false
 }
 
+// CheckAdmin validates both IP ACL and the admin token. The admin plane is the
+// only one that can rewrite the security policy, so a caller holding a media
+// token must never satisfy it.
+func (sm *SecurityManager) CheckAdmin(remoteAddr, token string) bool {
+	if !sm.CheckIP(remoteAddr) {
+		return false
+	}
+	sm.mu.RLock()
+	adminSet := sm.adminSet
+	sm.mu.RUnlock()
+	if len(adminSet) == 0 {
+		return true
+	}
+	if _, ok := adminSet[strings.TrimSpace(token)]; ok {
+		return true
+	}
+	sm.adminDenied.Add(1)
+	return false
+}
+
 // IPMiddleware applies only the IP/CIDR policy to management endpoints. It is
 // deliberately separate from media tokens: paths/metrics/pull/cluster APIs do
 // not become playable streams, but they must not bypass deny_ips/allow_ips.
@@ -282,6 +318,23 @@ func (sm *SecurityManager) IPMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !sm.CheckIP(r.RemoteAddr) {
 			http.Error(w, "forbidden: address denied by security policy", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// AdminMiddleware applies the IP/CIDR policy and the admin token to the
+// management plane. It is the one middleware that gates the Control API, the
+// security policy endpoint, metrics and cluster control, all of which can
+// change server state rather than just consume media. The admin token is
+// checked on the same bearer/query channel as media tokens, but against the
+// admin set rather than the push or pull set, so a camera credential never
+// grants management rights by accident.
+func (sm *SecurityManager) AdminMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !sm.CheckAdmin(r.RemoteAddr, extractToken(r)) {
+			http.Error(w, "forbidden: admin token required", http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)

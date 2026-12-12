@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"runtime"
 	"time"
@@ -18,7 +19,11 @@ import (
 //   - GET /api/v1/paths    — active paths, subscribers, throughput & drops JSON
 //   - GET/PUT /api/v1/security — hot-reloadable IP ACL & publish/play auth rules
 //   - GET /metrics         — Prometheus exposition format
-func newControlHandler(mgr *path.Manager, sec *SecurityManager, startedAt time.Time) http.Handler {
+//
+// The optional providers write extra transport-level metric lines to /metrics
+// (SRT session counts, RIST session state). They run after the core metrics so a
+// listener that failed to start simply contributes nothing.
+func newControlHandler(mgr *path.Manager, sec *SecurityManager, startedAt time.Time, providers ...func(w io.Writer)) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
@@ -74,6 +79,10 @@ func newControlHandler(mgr *path.Manager, sec *SecurityManager, startedAt time.T
 			fmt.Fprintf(w, "quickmedia_security_denied_total{reason=\"ip\"} %d\n", st.IPDenied)
 			fmt.Fprintf(w, "quickmedia_security_denied_total{reason=\"publish\"} %d\n", st.PublishDenied)
 			fmt.Fprintf(w, "quickmedia_security_denied_total{reason=\"play\"} %d\n", st.PlayDenied)
+			fmt.Fprintf(w, "quickmedia_security_denied_total{reason=\"admin\"} %d\n", st.AdminDenied)
+		}
+		for _, p := range providers {
+			p(w)
 		}
 	})
 

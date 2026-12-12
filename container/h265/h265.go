@@ -47,9 +47,60 @@ func IsKeyNAL(nt byte) bool {
 	return nt >= 16 && nt <= 21
 }
 
-type module struct{}
+// splitNals splits an AVCC-length-prefixed access unit into its NAL bodies,
+// decoding the 6-bit HEVC NAL type from each 2-byte header. container.ParseAU
+// reads a 5-bit H.264 type and would misclassify every HEVC NAL, so the HEVC
+// path carries its own splitter.
+func splitNals(payload []byte) [][]byte {
+	var nals [][]byte
+	for len(payload) >= 4 {
+		n := int(binary.BigEndian.Uint32(payload[:4]))
+		payload = payload[4:]
+		if n == 0 || n > len(payload) {
+			return nil
+		}
+		nals = append(nals, payload[:n])
+		payload = payload[n:]
+	}
+	return nals
+}
 
-func init() { registry.Register(&module{}) }
+// SplitNals is the exported form of splitNals, for adapters that need to
+// classify HEVC NAL units outside this package (e.g. the MPEG-TS demuxer).
+func SplitNals(payload []byte) [][]byte { return splitNals(payload) }
+
+// IsKeyUnit reports whether a unit is an HEVC key picture.
+func IsKeyUnit(payload []byte) bool {
+	for _, n := range splitNals(payload) {
+		if len(n) < 2 {
+			continue
+		}
+		if IsKeyNAL(NALType(n[0])) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsConfigOnly reports whether a unit is nothing but VPS, SPS and PPS
+// parameter sets, which the kernel treats as a config frame rather than a
+// picture to deliver to subscribers.
+func IsConfigOnly(payload []byte) bool {
+	nals := splitNals(payload)
+	if len(nals) == 0 {
+		return false
+	}
+	for _, n := range nals {
+		if len(n) < 2 {
+			return false
+		}
+		nt := NALType(n[0])
+		if nt != NALVPS && nt != NALSPS && nt != NALPPS {
+			return false
+		}
+	}
+	return true
+}
 
 func (m *module) ModuleInfo() registry.ModuleInfo {
 	return registry.ModuleInfo{
@@ -62,29 +113,82 @@ func (m *module) ModuleInfo() registry.ModuleInfo {
 	}
 }
 
-func (m *module) ID() stream.CodecID                { return CodecID }
-func (m *module) Kind() stream.CodecKind            { return stream.KindVideo }
-func (m *module) Timescale() uint32                 { return h265Timescale }
-func (m *module) RTPParams() map[string]string      { return nil }
-func (m *module) SetRTPParams(map[string]string)    {}
-func (m *module) ContainerParams() map[string]string { return nil }
-func (m *module) SetContainerParams(map[string]string) {}
-func (m *module) SupportsFormat(registry.Format) bool { return false }
-func (m *module) Formats() []registry.Format        { return nil }
+func (m *module) ID() stream.CodecID                     { return CodecID }
+func (m *module) Kind() stream.CodecKind                 { return stream.KindVideo }
+func (m *module) Timescale() uint32                      { return h265Timescale }
+func (m *module) RTPParams() map[string]string           { return nil }
+func (m *module) SetRTPParams(map[string]string)         {}
+func (m *module) ContainerParams() map[string]string     { return m.cpar }
+func (m *module) SetContainerParams(p map[string]string) { m.cpar = cloneMap(p) }
+
+// SupportsFormat implements registry.CodecPacker.
+func (m *module) SupportsFormat(f registry.Format) bool {
+	switch f {
+	case registry.FormatTS, registry.FormatFLV, registry.FormatFMP4, registry.FormatAnnexB:
+		return true
+	default:
+		return false
+	}
+}
+
+// Formats implements registry.CodecPacker.
+func (m *module) Formats() []registry.Format {
+	return []registry.Format{
+		registry.FormatTS, registry.FormatFLV, registry.FormatFMP4, registry.FormatAnnexB,
+	}
+}
 
 func (m *module) NewRTPPacker() (registry.RTPPacker, error)     { return &rtpPacker{}, nil }
 func (m *module) NewRTPUnpacker() (registry.RTPUnpacker, error) { return &rtpUnpacker{}, nil }
 
+// NewContainerPacker implements registry.CodecPacker.
 func (m *module) NewContainerPacker(f registry.Format) (registry.ContainerPacker, error) {
-	return nil, errors.New("h265: unsupported container format " + string(f))
+	switch f {
+	case registry.FormatTS:
+		return newTS(), nil
+	case registry.FormatFLV:
+		return newFLVFromParams(m.cpar), nil
+	case registry.FormatFMP4:
+		return newFMP4(), nil
+	case registry.FormatAnnexB:
+		return newAnnexB(), nil
+	default:
+		return nil, errors.New("h265: unsupported format " + string(f))
+	}
 }
 
+// NewContainerUnpacker implements registry.CodecPacker.
 func (m *module) NewContainerUnpacker(f registry.Format) (registry.ContainerUnpacker, error) {
-	return nil, errors.New("h265: unsupported container format " + string(f))
+	switch f {
+	case registry.FormatTS:
+		return newTSUnpacker(), nil
+	case registry.FormatFLV:
+		return newFLVUnpacker(), nil
+	case registry.FormatFMP4:
+		return newFMP4Unpacker(), nil
+	case registry.FormatAnnexB:
+		return newAnnexBUnpacker(), nil
+	default:
+		return nil, errors.New("h265: unsupported format " + string(f))
+	}
 }
+
+// module is the H.265 codec module.
+type module struct {
+	cpar map[string]string
+}
+
+func cloneMap(m map[string]string) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func init() { registry.Register(&module{}) }
 
 // --- RFC 7798 RTP Packer ----------------------------------------------------
-
 type rtpPacker struct{}
 
 func (p *rtpPacker) MaxPayload() int { return maxPayload }

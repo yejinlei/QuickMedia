@@ -59,6 +59,55 @@ func TestSecurityPolicyIPAndTokens(t *testing.T) {
 	}
 }
 
+func TestSecurityAdminTokenSeparateFromMedia(t *testing.T) {
+	sm := NewSecurityManager(SecurityPolicy{
+		PublishTokens: []string{"pub-secret"},
+		PlayTokens:    []string{"play-secret"},
+		AdminTokens:   []string{"admin-secret"},
+		AllowIPs:      []string{"127.0.0.1"},
+	})
+
+	// A media token must never satisfy the admin check.
+	if sm.CheckAdmin("127.0.0.1:1", "pub-secret") {
+		t.Fatal("publish token must not be a valid admin token")
+	}
+	if sm.CheckAdmin("127.0.0.1:1", "play-secret") {
+		t.Fatal("play token must not be a valid admin token")
+	}
+	if sm.CheckAdmin("127.0.0.1:1", "") {
+		t.Fatal("empty token must not be a valid admin token")
+	}
+	if !sm.CheckAdmin("127.0.0.1:1", "admin-secret") {
+		t.Fatal("valid admin token was denied")
+	}
+	if sm.CheckAdmin("10.0.0.1:1", "admin-secret") {
+		t.Fatal("admin token on a non-allowed IP must be denied")
+	}
+	if st := sm.Stats(); st.AdminDenied != 3 {
+		t.Fatalf("admin denied stats = %d, want 3", st.AdminDenied)
+	}
+
+	// The middleware rejects missing/bad admin tokens and accepts the right one.
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mw := sm.AdminMiddleware(inner)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/paths", nil)
+	req.RemoteAddr = "127.0.0.1:1"
+	rec := httptest.NewRecorder()
+	mw.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("missing admin token status = %d, want 403", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/paths?token=admin-secret", nil)
+	req.RemoteAddr = "127.0.0.1:1"
+	rec = httptest.NewRecorder()
+	mw.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid admin token status = %d, want 200", rec.Code)
+	}
+}
+
 func TestSecurityUpdateRejectsInvalidCIDRAndPreservesPolicy(t *testing.T) {
 	sm := NewSecurityManager(SecurityPolicy{DenyIPs: []string{"10.0.0.0/8"}})
 	err := sm.Update(SecurityPolicy{AllowIPs: []string{"10.0.0.0/33"}})

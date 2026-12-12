@@ -93,8 +93,8 @@ func (b *RetransmitBuffer) Get(seq uint16) ([]byte, bool) {
 // requesting retransmission of baseSeq plus any missing packets in bitmask.
 func EncodeNACK(senderSSRC, mediaSSRC uint32, baseSeq, blp uint16) []byte {
 	pkt := make([]byte, 16)
-	pkt[0] = 0x81 // V=2, FMT=1 (Generic NACK)
-	pkt[1] = 205  // RTPFB
+	pkt[0] = 0x81                           // V=2, FMT=1 (Generic NACK)
+	pkt[1] = 205                            // RTPFB
 	binary.BigEndian.PutUint16(pkt[2:4], 3) // length in 32-bit words - 1
 	binary.BigEndian.PutUint32(pkt[4:8], senderSSRC)
 	binary.BigEndian.PutUint32(pkt[8:12], mediaSSRC)

@@ -45,6 +45,7 @@
     <h1><span class="dot" id="statusDot"></span> QuickMedia 可观测与管理控制台</h1>
     <div class="actions">
       <span id="uptimeText" style="font-size:12px;color:var(--muted)">运行时长: -</span>
+      <input id="adminToken" type="password" placeholder="管理面 Token (admin)" style="width:150px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px;font-size:12px" title="通过 ?token=... 携带到 /api/v1、/metrics、/_cluster 管理端点" />
       <button onclick="window.open('/demo/','_blank')">🎬 多协议播放 Demo</button>
       <button onclick="refreshAll()">立即刷新</button>
       <button onclick="toggleMetrics()">Prometheus 指标</button>
@@ -107,9 +108,14 @@
         <div class="hint">非空时仅允许白名单内 IP 推流或拉流</div>
       </div>
       <div>
+        <label>允许管理面 Token / 密钥名单（每行一个，留空表示不限制）</label>
+        <textarea id="adminTokens" placeholder="例如:&#10;ops-admin-key"></textarea>
+        <div class="hint">作用于 /api/v1、/metrics、/_cluster 等管理端点</div>
+      </div>
+      <div>
         <label>IP 黑名单（支持单 IP 或 CIDR，每行一个，优先级最高）</label>
         <textarea id="denyIPs" placeholder="例如:&#10;10.0.0.99&#10;203.0.113.0/24"></textarea>
-        <div class="hint" id="secStatsHint">拦截统计: IP 0 / 推流 0 / 拉流 0</div>
+        <div class="hint" id="secStatsHint">拦截统计: IP 0 / 推流 0 / 拉流 0 / 管理 0</div>
       </div>
     </div>
   </div>
@@ -176,34 +182,45 @@
       return document.getElementById(id).value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     }
 
+    // api appends the admin token to a management URL, choosing ? or & by whether
+    // the URL already carries a query string. The management plane is gated by
+    // AdminMiddleware, which does not accept media tokens.
+    function api(url) {
+      const tok = document.getElementById('adminToken').value.trim();
+      if (!tok) return url;
+      return url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(tok);
+    }
+
     async function loadSecurity() {
-      const res = await fetch('/api/v1/security');
+      const res = await fetch(api('/api/v1/security'));
       if (!res.ok) return;
       const data = await res.json();
       const p = data.policy || {};
       const s = data.stats || {};
       document.getElementById('pubTokens').value = (p.publish_tokens || []).join('\n');
       document.getElementById('playTokens').value = (p.play_tokens || []).join('\n');
+      document.getElementById('adminTokens').value = (p.admin_tokens || []).join('\n');
       document.getElementById('allowIPs').value = (p.allow_ips || []).join('\n');
       document.getElementById('denyIPs').value = (p.deny_ips || []).join('\n');
       updateSecStats(s);
     }
 
     function updateSecStats(s) {
-      const total = (s.ip_denied || 0) + (s.publish_denied || 0) + (s.play_denied || 0);
+      const total = (s.ip_denied || 0) + (s.publish_denied || 0) + (s.play_denied || 0) + (s.admin_denied || 0);
       document.getElementById('statDenied').textContent = total;
       document.getElementById('secStatsHint').textContent =
-        `拦截统计: IP ${s.ip_denied || 0} / 推流 ${s.publish_denied || 0} / 拉流 ${s.play_denied || 0}`;
+        `拦截统计: IP ${s.ip_denied || 0} / 推流 ${s.publish_denied || 0} / 拉流 ${s.play_denied || 0} / 管理 ${s.admin_denied || 0}`;
     }
 
     async function saveSecurity() {
       const payload = {
         publish_tokens: linesToArr('pubTokens'),
         play_tokens: linesToArr('playTokens'),
+        admin_tokens: linesToArr('adminTokens'),
         allow_ips: linesToArr('allowIPs'),
         deny_ips: linesToArr('denyIPs'),
       };
-      const res = await fetch('/api/v1/security', {
+      const res = await fetch(api('/api/v1/security'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -237,10 +254,10 @@
     async function refreshAll() {
       try {
         const [hRes, pRes, sRes, cRes] = await Promise.all([
-          fetch('/api/v1/health'),
-          fetch('/api/v1/paths'),
-          fetch('/api/v1/security'),
-          fetch('/api/v1/cluster'),
+          fetch(api('/api/v1/health')),
+          fetch(api('/api/v1/paths')),
+          fetch(api('/api/v1/security')),
+          fetch(api('/api/v1/cluster')),
         ]);
         if (cRes && cRes.ok) {
           const c = await cRes.json();
@@ -315,7 +332,7 @@
           }
         }
         if (document.getElementById('metricsBox').style.display !== 'none') {
-          const mRes = await fetch('/metrics');
+          const mRes = await fetch(api('/metrics'));
           if (mRes.ok) document.getElementById('metricsPre').textContent = await mRes.text();
         }
       } catch (e) {}
@@ -342,7 +359,7 @@
       const path = document.getElementById('pullPath').value.trim();
       const source = document.getElementById('pullSrc').value.trim();
       if (!path || !source) return showToast('请填写路径和远端源地址');
-      const res = await fetch('/api/v1/pulls', {
+      const res = await fetch(api('/api/v1/pulls'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path, source }),
       });
@@ -350,13 +367,13 @@
     }
 
     async function delPull(path) {
-      await fetch('/api/v1/pulls?path=' + encodeURIComponent(path), { method: 'DELETE' });
+      await fetch(api('/api/v1/pulls?path=' + encodeURIComponent(path)), { method: 'DELETE' });
       showToast('已移除拉流: ' + path);
       refreshPulls();
     }
 
     async function refreshPulls() {
-      const res = await fetch('/api/v1/pulls');
+      const res = await fetch(api('/api/v1/pulls'));
       if (!res.ok) return;
       const data = await res.json();
       const list = data.pulls || [];
