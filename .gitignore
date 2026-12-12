@@ -3,6 +3,10 @@
 .multica/
 CLAUDE.md
 
+# Trae scratch & agent caches
+.scratch-tscheck/
+.trae-aicc/
+
 # editor scratch
 *.swp
 *.swo
