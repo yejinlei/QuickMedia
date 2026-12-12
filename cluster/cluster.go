@@ -18,6 +18,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -170,22 +171,46 @@ func (n *Node) Peers() []NodeInfo {
 	return out
 }
 
-// FindOrigin locates a live peer that currently publishes pathName.
+// FindOrigin locates one live peer that currently publishes pathName. It is the
+// single-origin convenience form of FindOrigins; callers that want redundancy
+// should use FindOrigins and try each candidate in order.
 func (n *Node) FindOrigin(pathName string) (NodeInfo, bool) {
+	origins := n.FindOrigins(pathName)
+	if len(origins) == 0 {
+		return NodeInfo{}, false
+	}
+	return origins[0], true
+}
+
+// FindOrigins returns every live peer that currently publishes pathName, in
+// deterministic order (most recently refreshed first, then by NodeID for a
+// stable tiebreak). The first is the preferred origin; the rest are failover
+// candidates, so a transient failure on one origin does not strand viewers on
+// this edge node when another peer carries the same path.
+func (n *Node) FindOrigins(pathName string) []NodeInfo {
 	now := time.Now().UTC()
 	n.mu.RLock()
 	defer n.mu.RUnlock()
+	var out []NodeInfo
 	for _, p := range n.peers {
 		if now.Sub(p.UpdatedAt) > n.cfg.PeerTTL {
 			continue
 		}
 		for _, name := range p.Paths {
 			if name == pathName {
-				return p, true
+				out = append(out, p)
+				break
 			}
 		}
 	}
-	return NodeInfo{}, false
+	// Stable sort: freshest first, then NodeID for determinism.
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].NodeID < out[j].NodeID
+		}
+		return out[i].UpdatedAt.After(out[j].UpdatedAt)
+	})
+	return out
 }
 
 // SyncOnce forces an immediate peer directory sync (useful in tests and startup).
@@ -338,12 +363,12 @@ func (n *Node) EnsurePulled(ctx context.Context, pathName string) error {
 	n.pulling[pathName] = f
 	n.mu.Unlock()
 
-	origin, ok := n.FindOrigin(pathName)
-	if !ok {
+	origins := n.FindOrigins(pathName)
+	if len(origins) == 0 {
 		n.syncPeers()
-		origin, ok = n.FindOrigin(pathName)
+		origins = n.FindOrigins(pathName)
 	}
-	if !ok {
+	if len(origins) == 0 {
 		f.err = errors.New("cluster: path not found on any peer")
 		close(f.done)
 		n.mu.Lock()
@@ -359,7 +384,7 @@ func (n *Node) EnsurePulled(ctx context.Context, pathName string) error {
 			delete(n.pulling, pathName)
 			n.mu.Unlock()
 		}()
-		n.runCascadePull(origin, pathName, ready)
+		n.runCascadePullFailover(origins, pathName, ready)
 	}()
 
 	select {
@@ -371,6 +396,34 @@ func (n *Node) EnsurePulled(ctx context.Context, pathName string) error {
 		f.err = ctx.Err()
 		close(f.done)
 		return ctx.Err()
+	}
+}
+
+// runCascadePullFailover tries each origin in order, starting a cascade pull
+// from the first that yields a usable stream. A pull that fails before media
+// arrives (HTTP error, handshake failure, empty track header) is skipped and
+// the next candidate is attempted. Once a pull is live it runs until the
+// context is cancelled, so a mid-stream origin failure is surfaced by the
+// subscriber's own timeout rather than by an immediate re-pull here.
+func (n *Node) runCascadePullFailover(origins []NodeInfo, pathName string, ready chan<- error) {
+	var lastErr error
+	for _, origin := range origins {
+		err := n.runCascadePull(origin, pathName, ready)
+		if err == nil {
+			return // live pull; runCascadePull returns only on stream end
+		}
+		lastErr = err
+		// A "path not found" style error on one origin means this candidate
+		// cannot serve us; try the next. ctx cancellation is terminal.
+		if errors.Is(err, context.Canceled) {
+			return
+		}
+	}
+	if lastErr != nil {
+		select {
+		case ready <- lastErr:
+		default:
+		}
 	}
 }
 
@@ -392,7 +445,13 @@ func (n *Node) subscriberCount(pathName string) int {
 	return 0
 }
 
-func (n *Node) runCascadePull(origin NodeInfo, pathName string, ready chan<- error) {
+// runCascadePull pulls pathName from one origin into the local path.Manager. It
+// returns nil once the stream is live locally (after signaling ready), and a
+// non-nil error if the pull failed before media could be delivered. After a
+// successful start it blocks until the stream ends or pullCtx is cancelled; a
+// mid-stream end is returned as nil so the failover loop does not mistake a
+// normal stream close for an origin outage.
+func (n *Node) runCascadePull(origin NodeInfo, pathName string, ready chan<- error) error {
 	pullCtx, cancel := context.WithCancel(context.Background())
 	go func() {
 		select {
@@ -406,8 +465,7 @@ func (n *Node) runCascadePull(origin NodeInfo, pathName string, ready chan<- err
 	url := fmt.Sprintf("http://%s/_cluster/pull?path=%s", origin.Addr, pathName)
 	req, err := http.NewRequestWithContext(pullCtx, http.MethodGet, url, nil)
 	if err != nil {
-		ready <- err
-		return
+		return err
 	}
 	req.Header.Set("X-QM-Visited", n.cfg.NodeID)
 
@@ -415,19 +473,16 @@ func (n *Node) runCascadePull(origin NodeInfo, pathName string, ready chan<- err
 	streamClient := &http.Client{}
 	resp, err := streamClient.Do(req)
 	if err != nil {
-		ready <- err
-		return
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		ready <- fmt.Errorf("cluster: origin %s returned %d", origin.NodeID, resp.StatusCode)
-		return
+		return fmt.Errorf("cluster: origin %s returned %d", origin.NodeID, resp.StatusCode)
 	}
 
 	tracks, err := readTracksHeader(resp.Body)
 	if err != nil {
-		ready <- err
-		return
+		return err
 	}
 
 	pub := &relayPubAdapter{tracks: tracks, remote: origin.Addr}
@@ -436,8 +491,7 @@ func (n *Node) runCascadePull(origin NodeInfo, pathName string, ready chan<- err
 		Remote: origin.Addr,
 	})
 	if err != nil {
-		ready <- err
-		return
+		return err
 	}
 	sess, _ := src.(*adapters.Session)
 	defer func() {
@@ -446,8 +500,12 @@ func (n *Node) runCascadePull(origin NodeInfo, pathName string, ready chan<- err
 		}
 	}()
 
-	// Signal caller that the stream is now live locally!
-	ready <- nil
+	// Signal caller that the stream is now live locally! Non-blocking so a
+	// failover caller that already gave up does not wedge this goroutine.
+	select {
+	case ready <- nil:
+	default:
+	}
 
 	// Idle reaper: if configured, cancel cascade pull when local subscribers
 	// stay at 0 for IdlePullTimeout to free cross-node bandwidth.
@@ -480,10 +538,10 @@ func (n *Node) runCascadePull(origin NodeInfo, pathName string, ready chan<- err
 	for {
 		u, err := ReadWireUnit(resp.Body)
 		if err != nil {
-			return
+			return nil // stream ended (or origin went away); not a start failure
 		}
 		if err := pub.writer.WriteUnit(u); err != nil {
-			return
+			return nil
 		}
 	}
 }

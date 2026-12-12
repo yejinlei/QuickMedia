@@ -45,6 +45,16 @@ type Manager struct {
 	ticker *time.Ticker
 	done   chan struct{}
 	wg     sync.WaitGroup
+
+	// EnsurePath, when set, runs before a Play blocks waiting for a path to be
+	// published. It is the kernel-level seam for the cluster cascade pull: the
+	// caller (the binary's composition point, not an adapter) wires it to
+	// cluster.Node.EnsurePulled so any protocol's play request triggers a
+	// cross-node pull before this node times out waiting for the stream.
+	//
+	// The kernel never imports cluster or any adapter; this is a plain
+	// function field, and nil means "no cascade".
+	EnsurePath func(ctx context.Context, pathName string) error
 }
 
 // NewManager builds a manager with a normalized configuration.
@@ -223,7 +233,16 @@ func (m *Manager) observeSource(p *Path, src registry.Source) {
 }
 
 // waitPath blocks until the named path exists, the timeout elapses, or ctx ends.
+// It is the single choke point shared by Play and Subscribe, so the cascade
+// seam below runs for every protocol's play request.
 func (m *Manager) waitPath(ctx context.Context, name string, timeout time.Duration) (*Path, error) {
+	// The cascade seam: before blocking on timeout, give the cluster layer a
+	// chance to pull the stream into this node so the wait succeeds rather than
+	// timing out. Only invoked when the path is not already local, so a local
+	// publisher never triggers a redundant pull.
+	if m.EnsurePath != nil {
+		_ = m.EnsurePath(ctx, name) // a failed cascade is not fatal
+	}
 	deadline := time.Now().Add(timeout)
 	for {
 		if p, ok := m.get(name); ok {

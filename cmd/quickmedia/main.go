@@ -268,6 +268,14 @@ func run(c *Config) (runResult, error) {
 	})
 	cnode.Start()
 
+	// Cascade seam: any protocol's play request (RTSP/RTMP/SRT/HTTP-FLV/WebRTC/
+	// MPEG-TS/...) on an edge node that does not yet have the path locally will
+	// trigger a cross-node pull before the subscriber's wait times out. This is
+	// what makes edge nodes lazy-pull from the origin without per-protocol code.
+	if len(peers) > 0 {
+		mgr.EnsurePath = cnode.EnsurePulled
+	}
+
 	pullMgr := NewPullProxyManager(mgr)
 	flvServer := hhttpflv.NewServer(mgr)
 	flvHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
