@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/pion/rtp"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/yejinlei/quickmedia/adapters"
 	"github.com/yejinlei/quickmedia/container"
+	"github.com/yejinlei/quickmedia/container/transcode"
 	"github.com/yejinlei/quickmedia/kernel/registry"
 	"github.com/yejinlei/quickmedia/kernel/stream"
 )
@@ -45,6 +47,12 @@ type playerSession struct {
 	// comes from and the writer needs it before the first packet leaves.
 	tracks map[stream.CodecID]*trackOut
 
+	// xcode is the live AAC->Opus bridge for a track whose transcodeFrom is
+	// set. It is opened lazily on the first AAC unit and closed on end.
+	xcode *transcode.LiveResampler
+	xrd   *transcode.OggStreamDemuxer
+	xrr   io.Reader
+
 	local *webrtc.SessionDescription
 	sess  *adapters.Session
 
@@ -65,6 +73,11 @@ type trackOut struct {
 
 	seq uint16
 	ts  uint32
+
+	// transcodeFrom is the kernel codec this sender accepts as input. When it
+	// differs from codec, the read loop routes the input unit through the
+	// transcode bridge before packing. Currently the only shape is AAC -> Opus.
+	transcodeFrom stream.CodecID
 }
 
 func newPlayerSession(ctx context.Context, srv *Server, p, remote string) *playerSession {
@@ -90,6 +103,9 @@ func (pl *playerSession) end(err error) {
 	}
 	if pl.pc != nil {
 		_ = pl.pc.Close()
+	}
+	if pl.xcode != nil {
+		_ = pl.xcode.Close()
 	}
 	pl.srv.remove(pl.id)
 }
@@ -176,10 +192,73 @@ func (pl *playerSession) bindPayloadTypes() error {
 
 // pump pushes one kernel unit out over its sender.
 func (pl *playerSession) pump(u *stream.Unit) error {
+	// A sender that transcodes from another kernel codec accepts a different
+	// input than it emits. Find the sender by input codec rather than output
+	// codec, and push the unit through the bridge first.
+	for _, t := range pl.tracks {
+		if t.transcodeFrom != "" && t.transcodeFrom == u.Codec {
+			return pl.pumpTranscoded(t, u)
+		}
+	}
+
 	t, ok := pl.tracks[u.Codec]
 	if !ok {
 		return fmt.Errorf("webrtc: no track for %s", u.Codec)
 	}
+	return pl.pumpRTP(t, u)
+}
+
+// pumpTranscoded feeds a kernel unit through the live AAC->Opus bridge, then
+// sends the decoded Opus packets over the track's sender. Each packet arrives
+// on the same m-line the sender occupies, so the browser never knows it was
+// transcoded: the SDP says Opus, and Opus is what arrives.
+func (pl *playerSession) pumpTranscoded(t *trackOut, u *stream.Unit) error {
+	if pl.xcode == nil {
+		lr, err := transcode.NewLiveResampler(pl.ctx, transcode.Config{
+			Input: transcode.AudioSpec{
+				Codec: transcode.CodecAAC, Container: transcode.ContADTS,
+				SampleRate: 48000, Channels: 2,
+			},
+			Output: transcode.AudioSpec{
+				Codec: transcode.CodecOpus, Container: transcode.ContOgg,
+				SampleRate: 48000, Channels: 2, Bitrate: "64k",
+			},
+			LowLatency: true,
+		})
+		if err != nil {
+			return fmt.Errorf("webrtc: open aac->opus: %w", err)
+		}
+		pl.xcode = lr
+		pl.xrd = &transcode.OggStreamDemuxer{}
+		pl.xrr = lr.Reader()
+	}
+	if err := pl.xcode.Write(u.Payload); err != nil {
+		return fmt.Errorf("webrtc: feed aac->opus: %w", err)
+	}
+	// ffmpeg emits roughly one 20ms Opus page per 1024-sample AAC unit, so
+	// draining one page per input unit keeps the two sides in lockstep. The
+	// blocking read is also the backpressure: the read loop cannot outrun the
+	// transcoder, which is what keeps latency from accumulating here.
+	packets, err := pl.xrd.ReadPage(pl.xrr)
+	if err != nil {
+		if err == io.EOF {
+			return nil
+		}
+		return fmt.Errorf("webrtc: read opus page: %w", err)
+	}
+	for _, pkt := range packets {
+		if err := pl.pumpRTP(t, &stream.Unit{
+			Codec: codecOpus, Kind: stream.KindAudio,
+			Payload: pkt, Key: true, PTS: u.PTS, DTS: u.PTS,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pumpRTP packs and writes one kernel unit to a sender.
+func (pl *playerSession) pumpRTP(t *trackOut, u *stream.Unit) error {
 	ts := container.ToTransportHz(u.PTS, t.hz)
 	payloads, seq, _ := t.pack.Pack(u, t.seq, ts)
 	if len(payloads) == 0 {
@@ -222,9 +301,7 @@ func (pl *playerSession) readLoop(sub stream.Subscription) {
 		}
 		u.Release()
 	}
-}
-
-// --- helpers ---------------------------------------------------------------
+} // --- helpers ---------------------------------------------------------------
 
 // buildOutbound turns a track table into sender tracks.
 func buildOutbound(trks []*stream.Track) (map[stream.CodecID]*trackOut, error) {
@@ -281,12 +358,45 @@ func buildOutbound(trks []*stream.Track) (map[stream.CodecID]*trackOut, error) {
 				trk: trk, pack: pack, codec: codecOpus, hz: opusRate,
 			}
 
+		case codecAAC:
+			// Broadcast AAC has no native WebRTC path: every browser decodes
+			// Opus, and this is the one codec the kernel will transcode to. The
+			// bridge is a real-time ffmpeg pipeline opened on the first AAC unit,
+			// so a path with no AAC never pays for it.
+			if out[codecOpus] != nil {
+				// Opus is already present from an actual Opus input track. Two
+				// audio tracks on one SDP m-line is not expressible, so AAC
+				// yields to it rather than doubling the sender.
+				continue
+			}
+			if _, err := registry.SelectCodec(codecOpus); err != nil {
+				return nil, err
+			}
+			pack, err := registry.SelectCodec(codecOpus)
+			if err != nil {
+				return nil, err
+			}
+			opack, err := pack.NewRTPPacker()
+			if err != nil {
+				return nil, err
+			}
+			trk, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
+				MimeType: webrtc.MimeTypeOpus, ClockRate: opusRate, Channels: 2,
+				SDPFmtpLine: opusFmtp,
+			}, trackAudio, streamID)
+			if err != nil {
+				return nil, fmt.Errorf("webrtc: opus track: %w", err)
+			}
+			out[codecOpus] = &trackOut{
+				trk: trk, pack: opack, codec: codecOpus, hz: opusRate,
+				transcodeFrom: codecAAC,
+			}
+
 		default:
-			// Audio codec we cannot represent directly (AAC, MP3, ...).
-			// Skip instead of hard-refusing: the path may still have a
-			// video track we can play, and losing audio is better than a
-			// 415. The WHIP entry point uses ad-hoc encoder checks and so
-			// remains strict about what it accepts.
+			// Audio codec we cannot represent directly (MP3, ...). Skip instead
+			// of hard-refusing: the path may still have a video track we can
+			// play, and losing audio is better than a 415. The WHIP entry point
+			// uses ad-hoc encoder checks and so remains strict.
 			continue
 		}
 	}

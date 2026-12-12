@@ -90,6 +90,10 @@ type Config struct {
 	SRTLatency time.Duration
 	// LowLatencyHLS switches HLS to LL-HLS (fMP4/CMAF with 200ms parts).
 	LowLatencyHLS bool
+	// FMP4HLS switches HLS to fragmented MP4 (CMAF 2.0) segments. It is
+	// required for H.265/HEVC video over HLS, which the MPEG-TS variant of
+	// the muxer refuses.
+	FMP4HLS bool
 	// NodeID and ClusterPeers enable horizontal multi-node cascade pull.
 	NodeID       string
 	ClusterPeers string
@@ -145,6 +149,7 @@ func LoadConfig() *Config {
 	flag.StringVar(&c.SRTAddr, "srt", c.SRTAddr, "SRT UDP listener address (empty disables SRT)")
 	flag.DurationVar(&c.SRTLatency, "srt-latency", c.SRTLatency, "SRT ARQ latency window")
 	flag.BoolVar(&c.LowLatencyHLS, "llhls", false, "enable Low-Latency HLS (fMP4/CMAF)")
+	flag.BoolVar(&c.FMP4HLS, "fmp4hls", false, "enable fragmented MP4 (CMAF 2.0) HLS segments")
 	flag.StringVar(&c.NodeID, "node-id", "", "unique cluster node ID (auto-generated if empty)")
 	flag.StringVar(&c.ClusterPeers, "cluster-peers", "", "comma-separated peer HTTP addresses (e.g. 10.0.0.2:8080,10.0.0.3:8080)")
 	var configFile string
@@ -234,6 +239,8 @@ func run(c *Config) (runResult, error) {
 	})
 	if c.LowLatencyHLS {
 		hlsSrv.SetLowLatency(true)
+	} else if c.FMP4HLS {
+		hlsSrv.SetFMP4(true)
 	}
 
 	// HLS playlists and HTTP-FLV/WS-FLV both speak HTTP, so one mux and one

@@ -67,6 +67,7 @@ const Version = "0.1.0"
 const (
 	codecH264 stream.CodecID = "h264"
 	codecOpus stream.CodecID = "opus"
+	codecAAC  stream.CodecID = "aac"
 
 	paramSPS = "sps"
 	paramPPS = "pps"

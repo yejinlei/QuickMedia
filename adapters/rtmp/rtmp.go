@@ -24,6 +24,7 @@ package rtmp
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -63,6 +64,8 @@ const publishAnchorOffset = 30 * time.Second
 // Codec identifiers this adapter speaks.
 const (
 	codecH264 stream.CodecID = "h264"
+	codecH265 stream.CodecID = "h265"
+	codecAV1  stream.CodecID = "av1"
 	codecAAC  stream.CodecID = "aac"
 )
 
@@ -212,6 +215,29 @@ func (a *Adapter) Publish(ctx context.Context, s registry.PublishSession) (regis
 			r.OnDataH264(t, func(pts, dts time.Duration, au [][]byte) {
 				if err := writeUnit(w, k, container.EncodeAU(au),
 					addRel(anchor, pts), addRel(anchor, dts), auKey(au)); err != nil {
+					src.End(err)
+				}
+			})
+		case *codecs.H265:
+			// Enhanced-RTMP HEVC: the callback supplies VPS/SPS/PPS-free NAL
+			// access units, exactly like H.264's AVCC. auKeyH265 detects the
+			// IRAP keyframe NAL types (16..21).
+			r.OnDataH265(t, func(pts, dts time.Duration, au [][]byte) {
+				if err := writeUnit(w, k, container.EncodeAU(au),
+					addRel(anchor, pts), addRel(anchor, dts), auKeyH265(au)); err != nil {
+					src.End(err)
+				}
+			})
+		case *codecs.AV1:
+			// Enhanced-RTMP AV1: the callback supplies temporal units as a slice
+			// of OBU fragments. There is no AVCC framing; gortmplib hands back
+			// the raw OBU stream. The kernel payload is the concatenated OBUs,
+			// and the sequence header lives in-band, so a decoder can start from
+			// any keyframe.
+			r.OnDataAV1(t, func(pts time.Duration, tu [][]byte) {
+				payload := concatOBUs(tu)
+				if err := writeUnit(w, k, payload,
+					addRel(anchor, pts), addRel(anchor, pts), true); err != nil {
 					src.End(err)
 				}
 			})
@@ -384,6 +410,33 @@ func writeRTMP(w *gortmplib.Writer, trks []*gortmplib.Track, anchor time.Time, u
 				continue
 			}
 			return w.WriteH264(t, pts, dts, au)
+		case *codecs.H265:
+			if u.Codec != codecH265 {
+				continue
+			}
+			var au [][]byte
+			for _, n := range container.ParseAU(u.Payload) {
+				au = append(au, n.Data)
+			}
+			if len(au) == 0 {
+				continue
+			}
+			return w.WriteH265(t, pts, dts, au)
+		case *codecs.AV1:
+			if u.Codec != codecAV1 {
+				continue
+			}
+			// The kernel carries a single concatenated OBU stream. gortmplib's
+			// WriteAV1 expects a slice of OBUs, so split on the 4-byte length
+			// prefix that the kernel convention uses for video payloads.
+			var tus [][]byte
+			for _, n := range container.ParseAU(u.Payload) {
+				tus = append(tus, n.Data)
+			}
+			if len(tus) == 0 {
+				continue
+			}
+			return w.WriteAV1(t, pts, tus)
 		case *codecs.MPEG4Audio:
 			if u.Codec != codecAAC {
 				continue
@@ -420,6 +473,30 @@ func toKernelTracks(trks []*gortmplib.Track) ([]*stream.Track, map[*gortmplib.Tr
 					"sps": hex.EncodeToString(c.SPS),
 					"pps": hex.EncodeToString(c.PPS),
 				},
+			}
+		case *codecs.H265:
+			if len(c.VPS) == 0 || len(c.SPS) == 0 || len(c.PPS) == 0 {
+				return nil, nil, errors.New("rtmp: h265 track missing vps, sps, or pps")
+			}
+			// Enhanced-RTMP HEVC carries VPS/SPS/PPS in the sequence-start tag.
+			// The kernel stores them as hex params alongside the codec id, which
+			// is what lets a player rebuild the hvcC box without re-parsing.
+			kt = &stream.Track{
+				Codec: codecH265, Kind: stream.KindVideo, Timescale: Timescale,
+				Params: map[string]string{
+					"vps": hex.EncodeToString(c.VPS),
+					"sps": hex.EncodeToString(c.SPS),
+					"pps": hex.EncodeToString(c.PPS),
+				},
+			}
+		case *codecs.AV1:
+			// AV1's sequence header travels as config OBUs in the sequence-start
+			// tag. gortmplib parses but discards them, so there is nothing to
+			// store; AV1 is self-describing and a decoder only needs the coded
+			// frames, which carry their own sequence header.
+			kt = &stream.Track{
+				Codec: codecAV1, Kind: stream.KindVideo, Timescale: Timescale,
+				Params: map[string]string{},
 			}
 		case *codecs.MPEG4Audio:
 			kt = &stream.Track{
@@ -463,6 +540,29 @@ func toRTMPTracks(trks []*stream.Track, params map[stream.CodecID]map[string]str
 				return nil, errors.New("rtmp: h264 track missing sps/pps")
 			}
 			out = append(out, &gortmplib.Track{Codec: &codecs.H264{SPS: sps, PPS: pps}})
+		case codecH265:
+			vps, err := hex.DecodeString(p["vps"])
+			if err != nil {
+				return nil, fmt.Errorf("rtmp: bad vps: %w", err)
+			}
+			sps, err := hex.DecodeString(p["sps"])
+			if err != nil {
+				return nil, fmt.Errorf("rtmp: bad sps: %w", err)
+			}
+			pps, err := hex.DecodeString(p["pps"])
+			if err != nil {
+				return nil, fmt.Errorf("rtmp: bad pps: %w", err)
+			}
+			if len(vps) == 0 || len(sps) == 0 || len(pps) == 0 {
+				return nil, errors.New("rtmp: h265 track missing vps/sps/pps")
+			}
+			out = append(out, &gortmplib.Track{Codec: &codecs.H265{VPS: vps, SPS: sps, PPS: pps}})
+		case codecAV1:
+			// AV1 needs no parameter sets: its sequence header travels in-band
+			// with the coded frames. gortmplib emits the sequence-start tag from
+			// a default AV1 configuration when the codec has no stored OBUs, so
+			// an empty codec object is sufficient here.
+			out = append(out, &gortmplib.Track{Codec: &codecs.AV1{}})
 		case codecAAC:
 			rate, _ := strconv.Atoi(p["sampleRate"])
 			ch, _ := strconv.Atoi(p["numberOfChannels"])
@@ -491,6 +591,40 @@ func auKey(au [][]byte) bool {
 		}
 	}
 	return false
+}
+
+// auKeyH265 reports whether an HEVC access unit contains an IRAP keyframe NAL
+// (unit types 16..21, per H.265).
+func auKeyH265(au [][]byte) bool {
+	for _, n := range au {
+		if len(n) == 0 {
+			continue
+		}
+		if nt := (n[0] >> 1) & 0x3F; nt >= 16 && nt <= 21 {
+			return true
+		}
+	}
+	return false
+}
+
+// concatOBUs packs a slice of AV1 OBU fragments into a single length-prefixed
+// payload, matching the kernel's video payload convention (AVCC-style, one
+// uint32be length per OBU). It is the inverse of container.ParseAU, which the
+// play side uses to recover the fragment slice.
+func concatOBUs(obus [][]byte) []byte {
+	total := 0
+	for _, o := range obus {
+		total += 4 + len(o)
+	}
+	buf := make([]byte, total)
+	at := 0
+	for _, o := range obus {
+		binary.BigEndian.PutUint32(buf[at:], uint32(len(o)))
+		at += 4
+		copy(buf[at:], o)
+		at += len(o)
+	}
+	return buf
 }
 
 // addRel converts a relative duration to an absolute instant against an anchor.

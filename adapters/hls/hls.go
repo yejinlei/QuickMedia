@@ -56,6 +56,8 @@ const Version = "0.1.0"
 
 const (
 	codecH264 stream.CodecID = "h264"
+	codecH265 stream.CodecID = "h265"
+	codecAV1  stream.CodecID = "av1"
 	codecAAC  stream.CodecID = "aac"
 
 	// videoClockRate is the PTS clock gohlslib expects for H.264.
@@ -82,6 +84,7 @@ type Server struct {
 	segCount   int
 	segDur     time.Duration
 	lowLatency bool
+	fmp4       bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -96,6 +99,18 @@ type Server struct {
 func (s *Server) SetLowLatency(on bool) {
 	s.mu.Lock()
 	s.lowLatency = on
+	s.mu.Unlock()
+}
+
+// SetFMP4 switches newly created HLS muxers between MPEG-TS and fragmented
+// MP4 (CMAF, 2.0) segments. It is what allows H.265, HEVC and AVC video to be
+// delivered over HLS: the MPEG-TS variant of the muxer refuses anything but
+// H.264 and MPEG-4 Audio, because MPEG-TS has no room for their parameter sets.
+// Low-Latency wins when both are set, since it is the stricter form of the same
+// fMP4 container.
+func (s *Server) SetFMP4(on bool) {
+	s.mu.Lock()
+	s.fmp4 = on
 	s.mu.Unlock()
 }
 
@@ -552,6 +567,8 @@ func (s *Server) newMuxer(vt, at *gohlslib.Track) *gohlslib.Muxer {
 	if s.lowLatency {
 		variant = gohlslib.MuxerVariantLowLatency
 		partDur = 200 * time.Millisecond
+	} else if s.fmp4 {
+		variant = gohlslib.MuxerVariantFMP4
 	}
 	return &gohlslib.Muxer{
 		Tracks:             tracks,
@@ -709,6 +726,36 @@ func writeHLS(e *muxEntry, anchor time.Time, u *stream.Unit) error {
 			e.paramsSent = true
 		}
 		return e.muxer.WriteH264(e.vt, ntp, pts, au)
+	case codecH265:
+		if e.vt == nil {
+			return errors.New("hls: no video track")
+		}
+		pts := ptsInTicks(u.PTS, anchor, e.vt.ClockRate)
+		var au [][]byte
+		for _, n := range container.ParseAU(u.Payload) {
+			au = append(au, copyBytes(n.Data))
+		}
+		if len(au) == 0 {
+			return nil
+		}
+		// H.265 carries its parameter sets in the bitstream exactly like H.264,
+		// but the muxer's MPEG-TS variant refuses the codec outright. The FMP4 and
+		// LL-HLS variants accept it, and both derive the hvcC box from the VPS/SPS
+		// that arrive in the first random-access unit.
+		return e.muxer.WriteH265(e.vt, ntp, pts, au)
+	case codecAV1:
+		if e.vt == nil {
+			return errors.New("hls: no video track")
+		}
+		pts := ptsInTicks(u.PTS, anchor, e.vt.ClockRate)
+		var obus [][]byte
+		for _, n := range container.ParseAU(u.Payload) {
+			obus = append(obus, copyBytes(n.Data))
+		}
+		if len(obus) == 0 {
+			return nil
+		}
+		return e.muxer.WriteAV1(e.vt, ntp, pts, obus)
 	default:
 		return fmt.Errorf("hls: unsupported codec %s", u.Codec)
 	}
@@ -794,6 +841,31 @@ func toHLS(trks []*stream.Track) (vt, at *gohlslib.Track, sps, pps []byte, err e
 			}
 			vt = &gohlslib.Track{
 				Codec:     &codecs.H264{SPS: sps, PPS: pps},
+				ClockRate: videoClockRate,
+			}
+		case codecH265:
+			vps, err := hex.DecodeString(p["vps"])
+			if err != nil || len(vps) == 0 {
+				return nil, nil, nil, nil, fmt.Errorf("hls: h265 track missing vps: %w", err)
+			}
+			sps, err := hex.DecodeString(p["sps"])
+			if err != nil || len(sps) == 0 {
+				return nil, nil, nil, nil, fmt.Errorf("hls: h265 track missing sps: %w", err)
+			}
+			pps, err := hex.DecodeString(p["pps"])
+			if err != nil || len(pps) == 0 {
+				return nil, nil, nil, nil, fmt.Errorf("hls: h265 track missing pps: %w", err)
+			}
+			vt = &gohlslib.Track{
+				Codec:     &codecs.H265{VPS: vps, SPS: sps, PPS: pps},
+				ClockRate: videoClockRate,
+			}
+		case codecAV1:
+			// AV1 is self-describing: its sequence header travels in-band, so the
+			// codec object needs no parameters. Only the FMP4 and LL-HLS variants
+			// accept it, matching the muxer's own constraints.
+			vt = &gohlslib.Track{
+				Codec:     &codecs.AV1{},
 				ClockRate: videoClockRate,
 			}
 		case codecAAC:
