@@ -8,11 +8,59 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/yejinlei/quickmedia/kernel/path"
 )
+
+func TestValidatePullSpec(t *testing.T) {
+	valid := []PullSpec{
+		{Path: "live/a", Source: "srt://127.0.0.1:9000?streamid=read:live/a&latency=250"},
+		{Path: "live/a", Source: "udp://:5000"},
+	}
+	for _, spec := range valid {
+		if err := validatePullSpec(spec); err != nil {
+			t.Errorf("valid spec %+v rejected: %v", spec, err)
+		}
+	}
+	invalid := []PullSpec{
+		{Source: "srt://127.0.0.1:9000"},
+		{Path: "live/a"},
+		{Path: "live/a", Source: "srt://127.0.0.1"},
+		{Path: "live/a", Source: "srt:///missing-host:9000"},
+		{Path: "live/a", Source: "udp://127.0.0.1"},
+		{Path: "live/a", Source: "http://example.test/live.flv"},
+	}
+	for _, spec := range invalid {
+		if err := validatePullSpec(spec); err == nil {
+			t.Errorf("invalid spec %+v accepted", spec)
+		}
+	}
+}
+
+func TestPullListRedactsSRTPCredentials(t *testing.T) {
+	pm := &PullProxyManager{pulls: map[string]*activePull{
+		"live/a": {spec: PullSpec{
+			Path: "live/a",
+			Source: "srt://user:secret-call@example.test:9000?" +
+				"streamid=read:live/a&passphrase=do-not-expose",
+		}},
+	}}
+	list := pm.List()
+	if len(list) != 1 {
+		t.Fatalf("len(List) = %d, want 1", len(list))
+	}
+	for _, leaked := range []string{"secret-call", "do-not-expose", "passphrase="} {
+		if strings.Contains(list[0].Source, leaked) {
+			t.Fatalf("List leaked %q: %s", leaked, list[0].Source)
+		}
+	}
+	if !strings.Contains(list[0].Source, "streamid=read%3Alive%2Fa") {
+		t.Fatalf("List discarded streamid: %s", list[0].Source)
+	}
+}
 
 func TestPullProxyAPILifecycle(t *testing.T) {
 	mgr := path.NewManager(path.Config{RingSize: 64, Retain: time.Second})

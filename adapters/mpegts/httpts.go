@@ -111,6 +111,9 @@ func (a *tsStreamPlayAdapter) Play(ctx context.Context, s registry.PlaySession) 
 	defer sink.End(nil)
 
 	mux := NewMuxer(a.emit)
+	// Seed SPS/PPS/AAC config from the track list before the first Unit.
+	// Kernel Units carry only slice data — parameter sets live in Track.Params.
+	mux.InitFromTracks(s.Tracks())
 	for {
 		u, err := sub.ReadUnit(ctx)
 		if err != nil {

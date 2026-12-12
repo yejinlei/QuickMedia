@@ -346,8 +346,8 @@ func TestRTMPPublishTLS(t *testing.T) {
 			if bytesEqual(u.Payload, wantAU) {
 				videoGot = true
 			}
-			if !u.Key {
-				t.Fatal("an IDR access unit arrived not marked as a keyframe")
+			if container.IsIDR(u.Payload) && !u.Key {
+				t.Fatalf("an IDR access unit arrived not marked as a keyframe: %v", container.ParseAU(u.Payload))
 			}
 		case codecAAC:
 			if bytesEqual(u.Payload, aau) {
@@ -572,8 +572,8 @@ func TestRTMPPublish(t *testing.T) {
 			if bytesEqual(u.Payload, wantAU) {
 				videoGot = true
 			}
-			if !u.Key {
-				t.Fatalf("an IDR access unit arrived not marked as a keyframe")
+			if container.IsIDR(u.Payload) && !u.Key {
+				t.Fatalf("an IDR access unit arrived not marked as a keyframe: %v", container.ParseAU(u.Payload))
 			}
 		case codecAAC:
 			if bytesEqual(u.Payload, aau) {

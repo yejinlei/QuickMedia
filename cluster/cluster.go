@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -240,6 +241,24 @@ func (n *Node) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if remote.NodeID != "" && remote.NodeID != n.cfg.NodeID {
+		// A node configured with ":8080" advertises an unroutable address.
+		// Derive the reachable host from the TCP connection that carried the
+		// heartbeat, preserving the advertised HTTP port. Without this, the
+		// reverse cascade direction builds URLs like http://:8080/_cluster/pull.
+		if remote.Addr == "" || strings.HasPrefix(remote.Addr, ":") || strings.HasSuffix(remote.Addr, ":0") {
+			if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+				port := remote.Addr
+				if _, p, err := net.SplitHostPort(remote.Addr); err == nil {
+					port = p
+				}
+				if port == "" || port == "0" {
+					if _, p, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+						port = p
+					}
+				}
+				remote.Addr = net.JoinHostPort(host, port)
+			}
+		}
 		remote.UpdatedAt = time.Now().UTC()
 		n.mu.Lock()
 		n.peers[remote.NodeID] = remote

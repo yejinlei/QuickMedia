@@ -446,17 +446,24 @@ func TestHLSUnknownPathReturns404(t *testing.T) {
 }
 
 // TestHLSPathParsing covers the URL convention the muxer mounts under.
+// pathOf now returns every segment except the last, matching the DASH handler
+// so multi-level manager paths ("live/stream1") work.
 func TestHLSPathParsing(t *testing.T) {
 	cases := []struct {
 		in   string
 		want string
 		ok   bool
 	}{
+		// Single-level paths — last segment is the resource (index.m3u8)
 		{"/live/index.m3u8", "live", true},
 		{"/live/out0.ts", "live", true},
+		// Multi-level paths — every segment except the resource
+		{"/live/stream1/index.m3u8", "live/stream1", true},
+		{"/vod/ch2/seg1.ts", "vod/ch2", true},
+		// Bare path without explicit resource — path is everything after mount
 		{"/live", "live", true},
 		{"/live/", "live", true},
-		{"/a/b/c", "a", true},
+		{"/a/b/c", "a/b", true}, // last seg treated as resource name
 		{"/", "", false},
 		{"//", "", false},
 	}
@@ -876,5 +883,176 @@ func TestHLSParameterSetsLandOnTheFirstIDR(t *testing.T) {
 	}
 	if !e.paramsSent {
 		t.Fatal("the parameter sets were never written into the bitstream")
+	}
+}
+
+// TestIsPlaylist pins the playlist detection the handler keys on.
+func TestIsPlaylist(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want bool
+	}{
+		{"/index.m3u8", true},
+		{"/out.m3u8", true},
+		{"/INDEX.M3U8", true},
+		{"/live/index.m3u8", true},
+		{"/segment001.ts", false},
+		{"/video.mp4", false},
+		{"/frag.m4s", false},
+		{"/", false},
+	} {
+		if got := isPlaylist(c.in); got != c.want {
+			t.Errorf("isPlaylist(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}
+
+// TestURIuffix covers the join rule for URI + query.
+func TestURIuffix(t *testing.T) {
+	for _, c := range []struct {
+		uri, q, want string
+	}{
+		{"segment001.ts", "token=abc", "?token=abc"},
+		{"out.m3u8", "token=abc&x=1", "?token=abc&x=1"},
+		{"segment001.ts?already=yes", "token=abc", "&token=abc"},
+		{"", "token=abc", "?token=abc"},
+	} {
+		if got := uriSuffix(c.uri, c.q); got != c.want {
+			t.Errorf("uriSuffix(%q, %q) = %q, want %q", c.uri, c.q, got, c.want)
+		}
+	}
+}
+
+// TestPropagatePlaylistQuery covers the playlist text transformation in isolation.
+func TestPropagatePlaylistQuery(t *testing.T) {
+	body := `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:4
+#EXTINF:4.0,
+segment001.ts
+#EXTINF:4.0,
+segment002.ts
+#EXT-X-ENDLIST
+`
+	out := propagatePlaylistQuery([]byte(body), "token=abc")
+	got := string(out)
+	if !strings.Contains(got, "segment001.ts?token=abc") {
+		t.Fatalf("segment001 missing token:\n%s", got)
+	}
+	if !strings.Contains(got, "segment002.ts?token=abc") {
+		t.Fatalf("segment002 missing token:\n%s", got)
+	}
+	if strings.Contains(got, "#EXTM3U?") || strings.Contains(got, "#EXTINF?") {
+		t.Fatalf("tag lines were modified:\n%s", got)
+	}
+	// Empty/whitespace lines must be preserved as-is.
+	if strings.Contains(got, "\n\n") {
+		t.Fatalf("double newline collapsed or injected:\n%s", got)
+	}
+	// No query → body unchanged.
+	if got2 := propagatePlaylistQuery([]byte(body), ""); string(got2) != body {
+		t.Fatal("empty query must return body unmodified")
+	}
+}
+
+// TestPropagatePlaylistQueryMaster covers a master playlist that points at a
+// media playlist: the .m3u8 URI must also get the token appended.
+func TestPropagatePlaylistQueryMaster(t *testing.T) {
+	body := `#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1500000
+out0.m3u8
+`
+	out := propagatePlaylistQuery([]byte(body), "token=secret")
+	got := string(out)
+	if !strings.Contains(got, "out0.m3u8?token=secret") {
+		t.Fatalf("media playlist URI missing token:\n%s", got)
+	}
+}
+
+// TestPropagatePlaylistQueryExisting covers a playlist URI that already has a
+// query string — the new one must be joined with '&'.
+func TestPropagatePlaylistQueryExisting(t *testing.T) {
+	body := "#EXTINF:4.0,\nsegment001.ts?cache=off\n"
+	out := propagatePlaylistQuery([]byte(body), "token=abc")
+	got := string(out)
+	if !strings.Contains(got, "segment001.ts?cache=off&token=abc") {
+		t.Fatalf("existing query not joined with &:\n%s", got)
+	}
+}
+
+// TestHLSTokenPropagationEndToEnd is the real end-to-end check: request each
+// playlist with ?token=xxx and confirm the response names URIs that carry the
+// token forward, so a player follows them without a second auth round-trip.
+func TestHLSTokenPropagationEndToEnd(t *testing.T) {
+	m := path.NewManager(path.DefaultConfig())
+	m.Open()
+	defer m.Close()
+
+	srv := NewServer(m, Options{})
+	defer srv.Close()
+	w := primeFeed(t, srv, m, "live")
+	pushFrames(w, 0, segmentCount)
+	if _, _, err := waitForSegmentCtx(srv, "live", 5*time.Second); err != nil {
+		t.Fatalf("no segment for %q: %v", "live", err)
+	}
+
+	token := "token=test-secret-123"
+
+	// 1. Master playlist with token → media playlist URI carries token.
+	code, master := get(srv, "/live/index.m3u8?"+token)
+	if code != http.StatusOK {
+		t.Fatalf("master: status = %d, body = %q", code, master)
+	}
+	// find the media playlist URI line
+	var mediaURI string
+	for _, line := range strings.Split(master, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") {
+			mediaURI = line
+			break
+		}
+	}
+	if mediaURI == "" {
+		t.Fatalf("master playlist names no media playlist:\n%s", master)
+	}
+	if !strings.Contains(mediaURI, "?"+token) {
+		t.Fatalf("media playlist URI missing token: got %q, want it to contain %q", mediaURI, token)
+	}
+
+	// 2. Media playlist with token → each segment URI carries token.
+	// mediaURI already has the token on it from step 1; the player will follow
+	// that exact URI.
+	code, media := get(srv, "/live/"+mediaURI)
+	if code != http.StatusOK {
+		t.Fatalf("media playlist: status = %d, body = %q", code, media)
+	}
+	segs := mediaSegments(media)
+	if len(segs) == 0 {
+		t.Fatalf("media playlist names no segments:\n%s", media)
+	}
+	for _, s := range segs {
+		if !strings.Contains(s, "?"+token) {
+			t.Fatalf("segment URI missing token: got %q, want it to contain %q", s, token)
+		}
+	}
+
+	// 3. Segment requests with token must still work (direct pass-through, not
+	// buffered). Fetch the first segment using the token-decorated URI to prove
+	// the whole chain round-trips.
+	sc, seg := getBytes(srv, "/live/"+segs[0])
+	if sc != http.StatusOK {
+		t.Fatalf("segment %s: status = %d", segs[0], sc)
+	}
+	if len(seg) == 0 || seg[0] != 0x47 {
+		t.Fatalf("segment %s is not a valid MPEG-TS: len=%d first=%x", segs[0], len(seg), seg[:min(4, len(seg))])
+	}
+
+	// 4. Master playlist without token → no token leaked into URIs.
+	code, plain := get(srv, "/live/index.m3u8")
+	if code != http.StatusOK {
+		t.Fatalf("plain master: status = %d", code)
+	}
+	if strings.Contains(plain, "?") {
+		t.Fatalf("plain playlist leaked query string:\n%s", plain)
 	}
 }

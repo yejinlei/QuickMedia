@@ -11,6 +11,8 @@ package webtc
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +24,31 @@ import (
 	"github.com/yejinlei/quickmedia/kernel/registry"
 	"github.com/yejinlei/quickmedia/kernel/stream"
 )
+
+// extractAVCCParameterSets scans a length-prefixed H.264 access unit for the
+// SPS (NAL type 7) and PPS (type 8). Chrome omits sprop-parameter-sets from
+// WHIP offers but generally repeats both inline before each IDR.
+func extractAVCCParameterSets(au []byte) (sps, pps []byte, ok bool) {
+	for len(au) >= 4 {
+		n := int(binary.BigEndian.Uint32(au[:4]))
+		au = au[4:]
+		if n <= 0 || n > len(au) {
+			return nil, nil, false
+		}
+		nal := au[:n]
+		au = au[n:]
+		if len(nal) == 0 {
+			continue
+		}
+		switch nal[0] & 0x1F {
+		case 7:
+			sps = append([]byte(nil), nal...)
+		case 8:
+			pps = append([]byte(nil), nal...)
+		}
+	}
+	return sps, pps, sps != nil && pps != nil
+}
 
 // --- session ---------------------------------------------------------------
 
@@ -51,6 +78,8 @@ type trackIn struct {
 	codec stream.CodecID
 	kind  stream.CodecKind
 	up    registry.RTPUnpacker
+	track *stream.Track
+	gotPS bool
 }
 
 func newPublisherSession(ctx context.Context, srv *Server, p, remote string) *publisherSession {
@@ -161,7 +190,8 @@ func (ps *publisherSession) bind(trks []*stream.Track) error {
 			return err
 		}
 		ps.tracks[t.Codec] = &trackIn{
-			id: t.ID, codec: t.Codec, kind: t.Kind, up: up,
+			id: t.ID, codec: t.Codec, kind: t.Kind, up: up, track: t,
+			gotPS: t.Param(paramSPS) != "" && t.Param(paramPPS) != "",
 		}
 	}
 	return nil
@@ -199,6 +229,13 @@ func (ps *publisherSession) ingest(tr *webrtc.TrackRemote, ti *trackIn) {
 			u.TrackID = ti.id
 			u.Codec = ti.codec
 			u.Kind = ti.kind
+			if ti.codec == codecH264 && !ti.gotPS {
+				if sps, pps, ok := extractAVCCParameterSets(u.Payload); ok {
+					ti.track.SetParam(paramSPS, hex.EncodeToString(sps))
+					ti.track.SetParam(paramPPS, hex.EncodeToString(pps))
+					ti.gotPS = true
+				}
+			}
 			// No Release here: WriteUnit takes the reference on every path,
 			// success included.
 			if err := ps.writer.WriteUnit(u); err != nil {

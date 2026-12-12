@@ -75,6 +75,8 @@ type Config struct {
 	Heartbeat    time.Duration
 	STUNServer   string
 	WebRtcToken  string
+	WebRTCUDPMin int
+	WebRTCUDPMax int
 	WHEPPath     string
 	WHIPPath     string
 	// RTSPSCert and RTSPSKey enable RTSPS on the same control port as RTSP.
@@ -132,6 +134,8 @@ func LoadConfig() *Config {
 	flag.DurationVar(&c.Heartbeat, "heartbeat", c.Heartbeat, "slow-consumer timeout")
 	flag.StringVar(&c.STUNServer, "stun", "", "WebRTC STUN URL; empty means host candidates only")
 	flag.StringVar(&c.WebRtcToken, "webtoken", "", "Bearer token required on the WebRTC endpoints")
+	flag.IntVar(&c.WebRTCUDPMin, "webrtc-udp-min", 0, "WebRTC ICE UDP port range start (0 = ephemeral)")
+	flag.IntVar(&c.WebRTCUDPMax, "webrtc-udp-max", 0, "WebRTC ICE UDP port range end (must be >= min)")
 	flag.StringVar(&c.WHEPPath, "wheppath", c.WHEPPath, "WHEP (play) HTTP path")
 	flag.StringVar(&c.WHIPPath, "whippath", c.WHIPPath, "WHIP (publish) HTTP path")
 	flag.StringVar(&c.RTSPSCert, "rtsp-cert", "", "RTSPS certificate (PEM); with --rtsp-key enables RTSPS on the RTSP port")
@@ -191,16 +195,38 @@ func run(c *Config) (runResult, error) {
 		return nilResult, err
 	}
 
+	sec := NewSecurityManager(SecurityPolicy{})
+	if c.SecurityFile != "" {
+		if err := sec.SetPersistFile(c.SecurityFile); err != nil {
+			mgr.Close()
+			return nilResult, fmt.Errorf("load security policy: %w", err)
+		}
+	}
+
 	rtspSrv := rtsp.NewServer(mgr, rtsp.Options{
 		RTSPAddress:    c.RTSPAddr,
 		UDPRTPAddress:  c.RTPRTP,
 		UDPRTCPAddress: c.RTPRTCP,
 		TLS:            rtspTLS,
+		AuthFunc: func(publish bool, _, remoteAddr, token string) bool {
+			if publish {
+				return sec.CheckPublish(remoteAddr, token)
+			}
+			return sec.CheckPlay(remoteAddr, token)
+		},
+		AuthTokens: func(publish bool) []string {
+			return sec.AllowedTokens(publish)
+		},
 	})
 	if err := rtspSrv.Start(context.Background()); err != nil {
 		return nilResult, fmt.Errorf("rtsp: %w", err)
 	}
 
+	if c.LowLatencyHLS && c.SegmentCount < 7 {
+		// gohlslib's LL-HLS variant refuses to start with fewer than seven
+		// segments. The generic default of four makes every playlist 404.
+		c.SegmentCount = 7
+	}
 	hlsSrv := hls.NewServer(mgr, hls.Options{
 		Dir:             c.HLSDir,
 		SegmentDuration: c.SegmentDur,
@@ -226,35 +252,34 @@ func run(c *Config) (runResult, error) {
 	})
 	cnode.Start()
 
-	sec := NewSecurityManager(SecurityPolicy{})
-	if c.SecurityFile != "" {
-		_ = sec.SetPersistFile(c.SecurityFile)
-	}
 	pullMgr := NewPullProxyManager(mgr)
+	flvServer := hhttpflv.NewServer(mgr)
 	flvHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".flv")
 		if p != "" && len(peers) > 0 {
 			_ = cnode.EnsurePulled(r.Context(), p)
 		}
-		hhttpflv.NewServer(mgr).ServeHTTP(w, r)
+		flvServer.ServeHTTP(w, r)
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/", sec.Middleware(nil, flvHandler))
+	isWHIP := func(r *http.Request) bool { return r.URL.Path == c.WHIPPath || r.URL.Path == c.WHIPPath+"/" }
 	ctrlHandler := newControlHandler(mgr, sec, time.Now())
 	clusterHandler := cnode.Handler()
-	mux.Handle("/api/v1/cluster", clusterHandler)
-	mux.HandleFunc("/api/v1/pulls", pullMgr.handlePullsAPI)
-	mux.Handle("/_cluster/", clusterHandler)
-	mux.Handle("/api/v1/", ctrlHandler)
-	mux.Handle("/metrics", ctrlHandler)
+	mux.Handle("/api/v1/cluster", sec.IPMiddleware(clusterHandler))
+	mux.Handle("/api/v1/pulls", sec.IPMiddleware(http.HandlerFunc(pullMgr.handlePullsAPI)))
+	mux.Handle("/_cluster/", sec.IPMiddleware(clusterHandler))
+	mux.Handle("/api/v1/", sec.IPMiddleware(ctrlHandler))
+	mux.Handle("/metrics", sec.IPMiddleware(ctrlHandler))
 	mux.Handle("/moq", sec.Middleware(nil, moq.NewHTTPHandler(mgr)))
 	mux.Handle("/ts/", sec.Middleware(nil, mpegts.NewHTTPHandler(mgr)))
 	mux.Handle("/dash/", sec.Middleware(nil, dash.NewHTTPHandler(mgr, c.SegmentDur)))
 	mux.Handle("/fmp4/", sec.Middleware(nil, dash.NewHTTPFMP4Handler(mgr)))
 	vodHandler := newVODHandler(c.RecDir, rtspSrv.Addr())
 	mux.Handle("/vod/", sec.Middleware(nil, vodHandler))
-	mux.Handle("/api/v1/recordings", vodHandler)
-	mux.Handle("/api/v1/snap", vodHandler)
+	mux.Handle("/api/v1/recordings", sec.Middleware(nil, vodHandler))
+	mux.Handle("/api/v1/recordings/", sec.Middleware(nil, vodHandler))
+	mux.Handle("/api/v1/snap", sec.Middleware(nil, vodHandler))
 	mux.Handle("/ui/", newUIHandler())
 	mux.Handle("/demo/", newDemoHandler())
 	// HLS is keyed by its first path segment, so the mount prefix has to be
@@ -268,14 +293,37 @@ func run(c *Config) (runResult, error) {
 	webtcSrv := webtc.NewServer(mgr, webtc.Options{
 		WHEPPath: c.WHEPPath, WHIPPath: c.WHIPPath,
 		STUNServer: c.STUNServer, AuthToken: c.WebRtcToken,
+		UDPMin: uint16(c.WebRTCUDPMin), UDPMax: uint16(c.WebRTCUDPMax),
 	})
-	webtcSrv.Handle(mux)
+	webtcSrv.Handle(mux, func(next http.Handler) http.Handler {
+		return sec.Middleware(isWHIP, next)
+	})
 
 	hlsHandler, err := hlsSrv.Sub(c.HLSPrefix)
 	if err != nil {
 		return nilResult, err
 	}
-	mux.Handle(c.HLSPrefix, sec.Middleware(nil, hlsHandler))
+	// c.HLSPrefix is normally "/live/". It must not capture "/live/cam.flv":
+	// ServeMux chooses the longest pattern, so register the FLV handler at the
+	// same subtree with a suffix-aware dispatcher. Playlists and segments go
+	// to HLS; .flv and WebSocket upgrades stay on the FLV path.
+	hlsMount := sec.Middleware(nil, hlsHandler)
+	flvMount := sec.Middleware(nil, flvHandler)
+	mux.Handle(c.HLSPrefix, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// HLS resources always end in .m3u8, .ts, .mp4, .m4s or one of the
+		// LL-HLS directives. A WebSocket upgrade under this prefix belongs to
+		// WS-FLV; ordinary .flv requests belong to HTTP-FLV.
+		base := strings.ToLower(r.URL.Path)
+		isHLSResource := strings.HasSuffix(base, ".m3u8") ||
+			strings.HasSuffix(base, ".ts") || strings.HasSuffix(base, ".mp4") ||
+			strings.HasSuffix(base, ".m4s") || strings.HasSuffix(base, ".mp4a") ||
+			strings.Contains(base, "/hls/") || strings.HasSuffix(base, "/")
+		if strings.HasSuffix(base, ".flv") || !isHLSResource {
+			flvMount.ServeHTTP(w, r)
+			return
+		}
+		hlsMount.ServeHTTP(w, r)
+	}))
 
 	ln, err := transport.NewListener(context.Background(), c.HTTPAddr, nil)
 	if err != nil {
@@ -293,7 +341,7 @@ func run(c *Config) (runResult, error) {
 	if err != nil {
 		return nilResult, fmt.Errorf("rtmp listener: %w", err)
 	}
-	go acceptRTMP(context.Background(), rtmpLn, mgr)
+	go acceptRTMP(context.Background(), rtmpLn, mgr, sec)
 
 	var (
 		srtSrv  *srt.Server
@@ -384,7 +432,7 @@ func tlsName(plain, tlsForm string, cfg *tls.Config) string {
 // acceptRTMP runs the RTMP listener. Each connection is one session, so a new
 // goroutine per connection is the correct shape: an RTMP publisher holds its
 // connection for the life of the stream.
-func acceptRTMP(ctx context.Context, ln *transport.Listener, mgr *path.Manager) {
+func acceptRTMP(ctx context.Context, ln *transport.Listener, mgr *path.Manager, sec *SecurityManager) {
 	for {
 		conn, err := ln.Accept(ctx)
 		if err != nil {
@@ -394,7 +442,12 @@ func acceptRTMP(ctx context.Context, ln *transport.Listener, mgr *path.Manager) 
 			continue
 		}
 		go func() {
-			if err := rtmp.ServeConn(ctx, conn, mgr); err != nil {
+			if err := rtmp.ServeConnWithAuth(ctx, conn, mgr, func(publish bool, _, remoteAddr, token string) bool {
+				if publish {
+					return sec.CheckPublish(remoteAddr, token)
+				}
+				return sec.CheckPlay(remoteAddr, token)
+			}); err != nil {
 				log.Printf("rtmp: %v", err)
 			}
 			_ = conn.Close()

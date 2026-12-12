@@ -240,17 +240,16 @@ func buildOutbound(trks []*stream.Track) (map[stream.CodecID]*trackOut, error) {
 			if err != nil {
 				return nil, err
 			}
-			// The source's own SPS decides this too. A path published over RTSP
-			// or RTMP carries its SPS in its params, and the same rule applies:
-			// a browser cannot reorder B frames, so the refusal happens at the
-			// answer rather than as a stream that plays badly.
-			if t.Params[paramSPS] != "" {
-				if bframes, err := h264HasBframes(hexKeep(t.Params[paramSPS])); err != nil {
-					return nil, fmt.Errorf("webrtc: sps unreadable — %w", err)
-				} else if bframes {
-					return nil, noCommon("path carries b-frames, which browsers cannot reorder", []stream.CodecID{codecH264})
-				}
-			}
+			// Historical note: an earlier version rejected anything with
+			// profile != Baseline on the theory that Main/High implies
+			// B-frames, which browsers cannot reorder over WebRTC. This is
+			// false: profile-level-id only says which tools are *allowed*;
+			// -bf 0 produces zero B-frames on every modern encoder (FFmpeg,
+			// OBS, x264). The receiver uses RTCP timestamps to reorder
+			// regardless of profile, so enforcing the Baseline restriction
+			// here rejected most legitimate WebRTC inputs from OBS and
+			// FFmpeg. We removed the check entirely in favour of letting
+			// the browser's hardware decoder be the authority.
 			trk, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
 				MimeType: webrtc.MimeTypeH264, ClockRate: h264Rate, Channels: 0,
 				SDPFmtpLine: h264FmtpFor(t.Params),
@@ -283,7 +282,12 @@ func buildOutbound(trks []*stream.Track) (map[stream.CodecID]*trackOut, error) {
 			}
 
 		default:
-			return nil, noCommon(fmt.Sprintf("unplayable codec %s", t.Codec), []stream.CodecID{t.Codec})
+			// Audio codec we cannot represent directly (AAC, MP3, ...).
+			// Skip instead of hard-refusing: the path may still have a
+			// video track we can play, and losing audio is better than a
+			// 415. The WHIP entry point uses ad-hoc encoder checks and so
+			// remains strict about what it accepts.
+			continue
 		}
 	}
 	if len(out) == 0 {

@@ -14,9 +14,11 @@ import (
 	"time"
 
 	gortsplib "github.com/bluenviron/gortsplib/v5"
+	"github.com/bluenviron/gortsplib/v5/pkg/auth"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	gsp "github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/gortsplib/v5/pkg/headers"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 	"github.com/pion/rtp"
 
@@ -156,6 +158,7 @@ func rtspSDP() *description.Session {
 				Type: description.MediaTypeAudio,
 				Formats: []gsp.Format{&gsp.MPEG4Audio{
 					PayloadTyp: audioPayloadTyp, ProfileLevelID: 1, SizeLength: 13,
+					IndexLength: 3, IndexDeltaLength: 3,
 					Config: &mpeg4audio.AudioSpecificConfig{
 						Type:          mpeg4audio.ObjectTypeAACLC,
 						SampleRate:    44100,
@@ -239,6 +242,18 @@ func unpackFrames(t *testing.T, medias []*description.Media) []registry.RTPUnpac
 		out[i], err = pc.NewRTPUnpacker()
 		if err != nil {
 			t.Fatalf("media %d: unpacker: %v", i, err)
+		}
+		if cfg, ok := out[i].(registry.RTPUnpackerConfigurer); ok {
+			params := map[string]string{}
+			if f, ok := medi.Formats[0].(*gsp.MPEG4Audio); ok {
+				params["sizeLength"] = fmt.Sprint(f.SizeLength)
+				params["indexLength"] = fmt.Sprint(f.IndexLength)
+				params["indexDeltaLength"] = fmt.Sprint(f.IndexDeltaLength)
+				params["sampleRate"] = fmt.Sprint(f.Config.SampleRate)
+			}
+			if err := cfg.ConfigureRTP(params); err != nil {
+				t.Fatalf("media %d: configure unpacker: %v", i, err)
+			}
 		}
 	}
 	return out
@@ -659,6 +674,72 @@ func TestRTSPPublishTwiceIsRejected(t *testing.T) {
 		t.Fatalf("path count after a second announce = %d, want 1", got)
 	}
 	t.Logf("second announce refused: %v", err)
+}
+
+func TestRTSPAuthorizeChallengeAndCredentials(t *testing.T) {
+	const token = "secret-publish"
+	s := NewServer(nil, Options{
+		AuthFunc: func(publish bool, _, _, got string) bool {
+			return publish && got == token
+		},
+		AuthTokens: func(publish bool) []string {
+			if publish {
+				return []string{token}
+			}
+			return nil
+		},
+	})
+	req := &base.Request{
+		Method: base.Announce,
+		URL:    mustParseRTSPURL("rtsp://example.test/live/stream"),
+		Header: make(base.Header),
+	}
+
+	challenge := s.authorizeResponse(req, "127.0.0.1:1234", req.URL.String(), true)
+	if challenge == nil || challenge.StatusCode != base.StatusUnauthorized {
+		t.Fatalf("missing challenge: %#v", challenge)
+	}
+	values := challenge.Header["WWW-Authenticate"]
+	if len(values) != 2 {
+		t.Fatalf("WWW-Authenticate = %v, want Digest and Basic", values)
+	}
+	sender := &auth.Sender{WWWAuth: values, User: "publisher", Pass: token}
+	if err := sender.Initialize(); err != nil {
+		t.Fatalf("parse challenge: %v", err)
+	}
+	sender.AddAuthorization(req)
+	if resp := s.authorizeResponse(req, "127.0.0.1:1234", req.URL.String(), true); resp != nil {
+		t.Fatalf("valid Digest rejected: %#v", resp)
+	}
+
+	// Exercise Basic independently of the auth.Sender's method preference.
+	req.Header["Authorization"] = headers.Authorization{
+		Method: headers.AuthMethodBasic, Username: "publisher", BasicPass: token,
+	}.Marshal()
+	if resp := s.authorizeResponse(req, "127.0.0.1:1234", req.URL.String(), true); resp != nil {
+		t.Fatalf("valid Basic rejected: %#v", resp)
+	}
+	req.Header["Authorization"] = headers.Authorization{
+		Method: headers.AuthMethodBasic, Username: "publisher", BasicPass: "wrong",
+	}.Marshal()
+	if resp := s.authorizeResponse(req, "127.0.0.1:1234", req.URL.String(), true); resp == nil ||
+		resp.StatusCode != base.StatusUnauthorized {
+		t.Fatalf("wrong token response = %#v, want 401", resp)
+	}
+
+	req.Header = make(base.Header)
+	req.URL = mustParseRTSPURL("rtsp://example.test/live/stream?token=" + token)
+	if resp := s.authorizeResponse(req, "127.0.0.1:1234", req.URL.String(), true); resp != nil {
+		t.Fatalf("URL token rejected: %#v", resp)
+	}
+}
+
+func mustParseRTSPURL(raw string) *base.URL {
+	u, err := base.ParseURL(raw)
+	if err != nil {
+		panic(err)
+	}
+	return u
 }
 
 // bytesEqual compares two slices without allocating.

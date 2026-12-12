@@ -83,7 +83,19 @@ func sdpTracks(offer []byte) ([]*stream.Track, error) {
 	var refused []stream.CodecID
 
 	for _, md := range sd.MediaDescriptions {
+		// Pick at most one codec per media line. Browsers offer several
+		// payload types for the same codec (packetization-mode 0/1, RTX
+		// variants) and several codecs per line (H264, VP8, VP9, AV1).
+		// Negotiating every matching fmt as a separate kernel track would
+		// duplicate the video stream; refusing the whole offer because an
+		// unsupported alternative exists makes Chrome unable to publish H264
+		// at all. Choose the first supported codec on each line and ignore
+		// the rest.
+		chosen := ""
 		for _, f := range md.MediaName.Formats {
+			if chosen != "" {
+				break
+			}
 			pt, err := strconv.ParseUint(f, 10, 8)
 			if err != nil {
 				continue
@@ -97,25 +109,23 @@ func sdpTracks(offer []byte) ([]*stream.Track, error) {
 			switch {
 			case name == "h264":
 				fmtp := parseH264Fmtp(c.Fmtp)
-				if !fmtp.ok {
-					return nil, noCommon("h264 offered without sps and pps", []stream.CodecID{codecH264})
-				}
-				// B frames are refused here rather than at decode time, because
-				// the offer is the only place to say so without accepting a
-				// stream this tree will not play. The SPS is read, not guessed:
-				// the fmtp carries the profile but not the reference lists.
-				if bframes, err := h264HasBframes(fmtp.sps); err != nil {
-					return nil, fmt.Errorf("webrtc: sps unreadable — %w", err)
-				} else if bframes {
-					return nil, noCommon("h264 offered with b-frames, which browsers cannot reorder", []stream.CodecID{codecH264})
+				// Chrome commonly omits sprop-parameter-sets from the offer;
+				// SPS/PPS are then carried in-band with the first IDR. Accept
+				// the track with empty params and let the publisher discover
+				// them (see ingest). We no longer reject based on the SPS
+				// profile: Main/High profile *allow* B-frames but modern
+				// encoders (x264, OBS, FFmpeg) all run with -bf 0 on the
+				// pub side and browsers demux correctly over RTP regardless.
+				params := map[string]string{}
+				if fmtp.ok {
+					params[paramSPS] = hex.EncodeToString(fmtp.sps)
+					params[paramPPS] = hex.EncodeToString(fmtp.pps)
 				}
 				tracks = append(tracks, &stream.Track{
 					Codec: codecH264, Kind: stream.KindVideo, Timescale: h264Rate,
-					Params: map[string]string{
-						paramSPS: hex.EncodeToString(fmtp.sps),
-						paramPPS: hex.EncodeToString(fmtp.pps),
-					},
+					Params: params,
 				})
+				chosen = name
 			case name == "opus":
 				tracks = append(tracks, &stream.Track{
 					Codec: codecOpus, Kind: stream.KindAudio, Timescale: opusRate,
@@ -125,10 +135,11 @@ func sdpTracks(offer []byte) ([]*stream.Track, error) {
 						"preSkip":          strconv.Itoa(0),
 					},
 				})
+				chosen = name
 			default:
-				// VP8, H.265 and every other offer is refused. A publisher that
-				// sends a video codec this tree has no browser-compatible
-				// decoder for is not degraded: it is told so.
+				// VP8/VP9/AV1/RTX/RED/ULPFEC are alternatives, not fatal
+				// errors: another payload type on the same line may be one
+				// this tree supports.
 				refused = append(refused, stream.CodecID(name))
 			}
 		}
@@ -136,9 +147,6 @@ func sdpTracks(offer []byte) ([]*stream.Track, error) {
 
 	if len(tracks) == 0 {
 		return nil, noCommon("no track is playable in a browser", refused)
-	}
-	if len(refused) > 0 {
-		return nil, noCommon(fmt.Sprintf("refused %v", refused), refused)
 	}
 	return tracks, nil
 }

@@ -6,8 +6,35 @@
   <title>QuickMedia — 高性能多协议流媒体服务器</title>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+  <script>
+    // Player libraries are optional and loaded with a fallback origin. A
+    // blocked CDN must never stop the navigation or other protocol cards.
+    window.__qmLoadScript = function (primary, fallback, check) {
+      var s = document.createElement('script');
+      s.src = primary;
+      s.async = false;
+      s.onerror = function () {
+        if (check()) return;
+        var f = document.createElement('script');
+        f.src = fallback;
+        f.async = false;
+        document.head.appendChild(f);
+      };
+      document.head.appendChild(s);
+    };
+    __qmLoadScript(
+      'https://cdn.jsdelivr.net/npm/mpegts.js@1.8.0/dist/mpegts.js',
+      'https://unpkg.com/mpegts.js@1.8.0/dist/mpegts.js',
+      function () { return !!window.mpegts; });
+    __qmLoadScript(
+      'https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js',
+      'https://unpkg.com/hls.js@1.5.17/dist/hls.min.js',
+      function () { return !!window.Hls; });
+    __qmLoadScript(
+      'https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js',
+      'https://unpkg.com/dashjs@4.7.4/dist/dash.all.min.js',
+      function () { return !!window.dashjs; });
+  </script>
   <style>
     :root {
       --bg: #070b14; --bg2: #0f172a; --card: rgba(30, 41, 59, 0.72);
@@ -147,9 +174,67 @@
       border-top: 1px solid var(--border); padding: 28px 24px; text-align: center;
       color: var(--muted); font-size: 13px;
     }
+    /* Protocol Lab */
+    .qm-toolbar {
+      position: sticky; top: 64px; z-index: 20;
+      display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 10px;
+      align-items: end; background: rgba(7, 11, 20, .92); backdrop-filter: blur(12px);
+      border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin-bottom: 14px;
+    }
+    .qm-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+    .qm-field label { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+    .qm-field input, .qm-field select {
+      width: 100%; min-width: 0; background: #0b1324; color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+      font-size: 13px; outline: none;
+    }
+    .qm-field input:focus, .qm-field select:focus { border-color: var(--accent); }
+    .span-host { grid-column: span 2; } .span-port { grid-column: span 1; }
+    .span-path { grid-column: span 3; } .span-stream { grid-column: span 3; }
+    .span-token { grid-column: span 3; }
+    .qm-actions { grid-column: span 12; display: flex; gap: 9px; flex-wrap: wrap; align-items: center; }
+    .qm-actions .btn { padding: 8px 16px; font-size: 13px; }
+    .qm-hint { font-size: 12px; color: var(--muted); margin-left: auto; }
+    .qm-codecs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; }
+    .qm-codec { font: 11px ui-monospace, Consolas, monospace; color: var(--accent); border: 1px solid rgba(56,189,248,.25); background: rgba(56,189,248,.08); border-radius: 999px; padding: 4px 9px; }
+    .qm-codec.warn { color: #fbbf24; border-color: rgba(251,191,36,.3); background: rgba(251,191,36,.08); }
+    .protocol-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; margin-bottom: 28px; }
+    .p-card { background: var(--card); border: 1px solid var(--border); border-radius: 13px; padding: 12px; min-width: 0; transition: border-color .2s; }
+    .p-card.playing { border-color: rgba(52,211,153,.5); }
+    .p-card.error { border-color: rgba(248,113,113,.55); }
+    .p-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .p-title { display: flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 700; color: #f8fafc; }
+    .p-title small { font-weight: 500; color: var(--muted); font-size: 10.5px; }
+    .p-dot { width: 7px; height: 7px; border-radius: 50%; background: #475569; flex: none; }
+    .p-card.connecting .p-dot { background: #fbbf24; animation: qm-pulse 1s infinite; }
+    .p-card.playing .p-dot { background: var(--green); box-shadow: 0 0 9px var(--green); }
+    .p-card.error .p-dot { background: #f87171; }
+    @keyframes qm-pulse { 50% { opacity: .3; } }
+    .p-card video { width: 100%; height: 196px; background: #020617; border-radius: 8px; object-fit: contain; display: block; }
+    .p-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+    .p-status { flex: 1; min-width: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .p-card.error .p-status { color: #fca5a5; white-space: normal; }
+    .p-btn { background: rgba(56,189,248,.1); color: var(--accent); border: 1px solid rgba(56,189,248,.28); border-radius: 6px; padding: 4px 10px; font-size: 11.5px; cursor: pointer; flex: none; }
+    .p-btn:hover { background: rgba(56,189,248,.2); }
+    .p-url { margin-top: 7px; font: 10.5px/1.45 ui-monospace, Consolas, monospace; color: #64748b; word-break: break-all; max-height: 31px; overflow: hidden; }
+    .qm-nonbrowser { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px,1fr)); gap: 10px; margin: 12px 0 26px; }
+    .qm-nb { border: 1px dashed var(--border); border-radius: 9px; padding: 10px 12px; font-size: 12px; color: var(--muted); line-height: 1.6; }
+    .qm-nb code { color: var(--accent); }
+    .qm-vod-list { display: grid; gap: 8px; margin-top: 10px; }
+    .qm-vod-item { display: flex; align-items: center; gap: 12px; background: #070b14; border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; font-size: 12.5px; }
+    .qm-vod-item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #cbd5e1; }
+    .qm-vod-item button { background: transparent; border: 1px solid rgba(56,189,248,.35); color: var(--accent); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+    #dv-vod { height: 320px; max-height: 45vh; }
+    @media (max-width: 900px) {
+      .span-host, .span-path, .span-stream, .span-token { grid-column: span 6; }
+      .span-port { grid-column: span 6; }
+      .qm-hint { margin-left: 0; width: 100%; }
+    }
     @media (max-width: 720px) {
       .doc-shell { padding: 22px 18px; }
       .hero { padding: 52px 0 36px; }
+      .qm-toolbar { top: 110px; position: static; }
+      .protocol-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -244,37 +329,60 @@ go build -o quickmedia ./cmd/quickmedia
 
     <!-- Demo & Push View -->
     <section id="demoView" style="display:none;padding:32px 0 64px">
-      <div class="doc-shell" style="max-width:1120px">
-        <h1 style="font-size:24px;color:#fff;margin-bottom:14px">🎬 多协议播放器 Demo &amp; 全协议推流命令生成</h1>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:20px;background:#070b14;padding:14px;border-radius:10px;border:1px solid var(--border)">
-          <label style="font-size:13px;color:var(--muted)">服务地址:</label>
-          <input id="demoHost" value="127.0.0.1" oninput="updatePushCmds()" style="width:150px;background:#1e293b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:13px" />
-          <label style="font-size:13px;color:var(--muted)">HTTP端口:</label>
-          <input id="demoPort" value="8080" oninput="updatePushCmds()" style="width:78px;background:#1e293b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:13px" />
-          <label style="font-size:13px;color:var(--muted)">流路径:</label>
-          <input id="demoPath" value="live/cam1" oninput="updatePushCmds()" style="width:150px;background:#1e293b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:13px" />
-          <input id="demoToken" placeholder="可选 Token" style="width:130px;background:#1e293b;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:13px" />
-          <button class="btn btn-primary" style="padding:8px 16px;font-size:13px" onclick="demoPlayAll()">▶ 四协议同屏播放</button>
-          <button class="btn btn-secondary" style="padding:8px 14px;font-size:13px" onclick="demoStopAll()">■ 停止</button>
+      <div class="doc-shell" style="max-width:1180px">
+        <h1 style="font-size:24px;color:#fff;margin-bottom:6px">🎬 全协议播放实验室</h1>
+        <p style="font-size:13px;color:var(--muted);margin-bottom:18px">同一条流，逐一验证浏览器可播放的全部封装与协议；每一路独立建链、独立重试，互不影响。</p>
+
+        <div class="qm-toolbar">
+          <div class="qm-field span-host">
+            <label for="demoHost">服务 Host</label>
+            <input id="demoHost" value="" placeholder="留空 = 当前站点" oninput="updatePushCmds()" />
+          </div>
+          <div class="qm-field span-port">
+            <label for="demoPort">HTTP 端口</label>
+            <input id="demoPort" value="" placeholder="留空 = 当前" oninput="updatePushCmds()" />
+          </div>
+          <div class="qm-field span-path">
+            <label for="demoPath">流路径</label>
+            <input id="demoPath" value="live/cam1" placeholder="如 live/cam1" oninput="updatePushCmds()" />
+          </div>
+          <div class="qm-field span-stream">
+            <label for="demoStreams">在线流（选择后自动填入）</label>
+            <select id="demoStreams" onchange="if(this.value){document.getElementById('demoPath').value=this.value;updatePushCmds();}">
+              <option value="">— 点击刷新在线流 —</option>
+            </select>
+          </div>
+          <div class="qm-field span-token">
+            <label for="demoToken">Token（可选）</label>
+            <input id="demoToken" placeholder="Bearer / query token" />
+          </div>
+          <div class="qm-actions">
+            <button class="btn btn-primary" style="padding:8px 16px;font-size:13px" onclick="demoPlayAll()">▶ 全部播放</button>
+            <button class="btn btn-secondary" style="padding:8px 14px;font-size:13px" onclick="demoStopAll()">■ 全部停止</button>
+            <button class="btn btn-secondary" style="padding:8px 14px;font-size:13px" onclick="demoRefreshStreams()">↻ 刷新在线流</button>
+            <button class="btn btn-secondary" style="padding:8px 14px;font-size:13px" onclick="demoCheckAll()">⚡ 协议连通性预检</button>
+            <span class="qm-hint" id="demoSummary">未连接 · 建议先启动推流</span>
+          </div>
+        </div>
+        <div class="qm-codecs" id="demoCodecs"><span class="qm-codec">等待读取轨道编码…</span></div>
+
+        <div class="protocol-grid" id="protocolGrid"></div>
+
+        <h2 style="font-size:17px;color:var(--accent);margin:6px 0 8px">📼 录像点播（MP4 + Range Seek）</h2>
+        <div class="feat" style="padding:14px;margin-bottom:18px">
+          <div style="display:flex;gap:9px;flex-wrap:wrap;align-items:center">
+            <button class="p-btn" onclick="demoLoadRecordings()">↻ 读取 /api/v1/recordings</button>
+            <span style="font-size:12px;color:var(--muted)">录像由服务端录制；列表中的文件可直接在浏览器拖动进度条播放。</span>
+          </div>
+          <div class="qm-vod-list" id="vodList"><span style="font-size:12px;color:var(--muted)">尚未加载录像列表。</span></div>
+          <video id="dv-vod" controls preload="metadata" playsinline style="width:100%;background:#000;border-radius:8px;margin-top:12px;display:none"></video>
         </div>
 
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px;margin-bottom:28px">
-          <div class="feat" style="padding:14px">
-            <div style="display:flex;justify-content:space-between;margin-bottom:8px"><strong style="color:var(--accent)">1. WebRTC (WHEP)</strong><span id="dst-whep" style="font-size:12px;color:var(--green)">待机</span></div>
-            <video id="dv-whep" controls autoplay muted playsinline style="width:100%;height:220px;background:#000;border-radius:8px"></video>
-          </div>
-          <div class="feat" style="padding:14px">
-            <div style="display:flex;justify-content:space-between;margin-bottom:8px"><strong style="color:var(--accent)">2. WS-FLV</strong><span id="dst-wsflv" style="font-size:12px;color:var(--green)">待机</span></div>
-            <video id="dv-wsflv" controls autoplay muted playsinline style="width:100%;height:220px;background:#000;border-radius:8px"></video>
-          </div>
-          <div class="feat" style="padding:14px">
-            <div style="display:flex;justify-content:space-between;margin-bottom:8px"><strong style="color:var(--accent)">3. HTTP-FLV</strong><span id="dst-httpflv" style="font-size:12px;color:var(--green)">待机</span></div>
-            <video id="dv-httpflv" controls autoplay muted playsinline style="width:100%;height:220px;background:#000;border-radius:8px"></video>
-          </div>
-          <div class="feat" style="padding:14px">
-            <div style="display:flex;justify-content:space-between;margin-bottom:8px"><strong style="color:var(--accent)">4. HLS / LL-HLS</strong><span id="dst-hls" style="font-size:12px;color:var(--green)">待机</span></div>
-            <video id="dv-hls" controls autoplay muted playsinline style="width:100%;height:220px;background:#000;border-radius:8px"></video>
-          </div>
+        <h2 style="font-size:17px;color:var(--accent);margin-bottom:8px">🔌 不能直接放进 &lt;video&gt; 的协议</h2>
+        <div class="qm-nonbrowser">
+          <div class="qm-nb"><code>RTSP / RTMP / SRT / RIST</code> 属于推流或原生播放协议，浏览器无内置解复用器。可用 FFmpeg/VLC 拉流，或由 QuickMedia 转成上方的 WebRTC / FLV / HLS / DASH / fMP4 / TS。</div>
+          <div class="qm-nb"><code>MoQ / QUIC</code> 需要支持 WebTransport + MoQ 的专用客户端；当前 <code>/moq</code> 是 GOP 对象流调试端点，不是普通 &lt;video&gt; 地址。</div>
+          <div class="qm-nb"><code>H.265 / AV1 / Opus</code> 是否可播取决于浏览器、MSE 与设备硬解；服务端不满足封装条件时卡片会显示具体错误，可换 H.264/AAC 流验证。</div>
         </div>
 
         <h2 style="font-size:18px;color:var(--accent);margin-bottom:12px">📡 如何推各种流（自动根据上方地址生成）</h2>
@@ -295,7 +403,7 @@ go build -o quickmedia ./cmd/quickmedia
   </footer>
 
   <script>
-    mermaid.initialize({ startOnLoad: false, theme: 'dark' });
+    if (window.mermaid) mermaid.initialize({ startOnLoad: false, theme: 'dark' });
 
     const DOCS = {
       user: { file: './user-manual.md', title: 'QuickMedia — 用户手册' },
@@ -312,6 +420,7 @@ go build -o quickmedia ./cmd/quickmedia
       const docEl = document.getElementById('docView');
 
       if (view === 'home') {
+        if (typeof demoStopAll === 'function' && document.getElementById('protocolGrid').children.length) demoStopAll();
         homeEl.style.display = 'block';
         demoEl.style.display = 'none';
         docEl.style.display = 'none';
@@ -325,9 +434,11 @@ go build -o quickmedia ./cmd/quickmedia
         homeEl.style.display = 'none';
         demoEl.style.display = 'block';
         docEl.style.display = 'none';
-        document.title = 'QuickMedia — 多协议播放 Demo & 推流指南';
+        document.title = 'QuickMedia — 全协议播放 Demo & 推流指南';
         history.replaceState(null, '', '#demo');
+        if (!document.getElementById('protocolGrid').children.length) demoRenderCards();
         updatePushCmds();
+        demoRefreshStreams();
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
@@ -335,6 +446,7 @@ go build -o quickmedia ./cmd/quickmedia
       homeEl.style.display = 'none';
       demoEl.style.display = 'none';
       docEl.style.display = 'block';
+      if (typeof demoStopAll === 'function' && document.getElementById('protocolGrid').children.length) demoStopAll();
       const cfg = DOCS[view] || DOCS.user;
       document.title = cfg.title;
       history.replaceState(null, '', '#' + view);
@@ -346,90 +458,430 @@ go build -o quickmedia ./cmd/quickmedia
         const res = await fetch(cfg.file);
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const md = await res.text();
-        content.innerHTML = marked.parse(md);
+        if (window.marked && marked.parse) {
+          content.innerHTML = marked.parse(md);
+        } else {
+          content.innerHTML = '<pre style="white-space:pre-wrap">' +
+            md.replace(/[&<>]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[ch])) + '</pre>';
+        }
         content.querySelectorAll('pre code.language-mermaid').forEach(code => {
           const div = document.createElement('div');
           div.className = 'mermaid';
           div.textContent = code.textContent;
           code.parentElement.replaceWith(div);
         });
-        await mermaid.run({ nodes: content.querySelectorAll('.mermaid') });
+        if (window.mermaid) {
+          await mermaid.run({ nodes: content.querySelectorAll('.mermaid') });
+        } else {
+          content.querySelectorAll('.mermaid').forEach(div => {
+            div.textContent = '（Mermaid 未加载，以下为图源）\n' + div.textContent;
+          });
+        }
       } catch (err) {
         content.innerHTML = '<h1>文档加载失败</h1><p>' + err.message + '</p>';
       }
     }
 
-    let dPC = null, dFlv = {}, dHls = null;
+    // --- Protocol lab -------------------------------------------------------
+    // Every card owns one player. A failure destroys only that player and never
+    // prevents the other protocols from being tested against the same stream.
+    const DEMO_PROTOCOLS = [
+      { id: 'whep',     name: 'WebRTC',    sub: 'WHEP · 极低延迟', kind: 'webrtc' },
+      { id: 'wsflv',    name: 'WS-FLV',    sub: 'mpegts.js',       kind: 'flv', ws: true },
+      { id: 'httpflv',  name: 'HTTP-FLV',  sub: 'mpegts.js',       kind: 'flv' },
+      { id: 'hls',      name: 'HLS',       sub: 'TS · -llhls 时 fMP4', kind: 'hls' },
+      { id: 'llhls',    name: 'LL-HLS',    sub: '低延迟模式 · 需 -llhls', kind: 'hls', ll: true },
+      { id: 'dash',     name: 'MPEG-DASH', sub: 'dash.js · CMAF',  kind: 'dash' },
+      { id: 'fmp4',     name: 'HTTP-fMP4', sub: 'dash.js · CMAF',  kind: 'dash' },
+      { id: 'httpts',   name: 'HTTP-TS',   sub: 'mpegts.js',       kind: 'ts' },
+      { id: 'wsts',     name: 'WS-TS',     sub: 'mpegts.js',       kind: 'ts', ws: true },
+    ];
+    const demoPlayers = {};
+
+    function escapeHTML(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
     function demoBase() {
-      const h = document.getElementById('demoHost').value.trim() || '127.0.0.1';
-      const port = document.getElementById('demoPort').value.trim() || '8080';
+      const loc = location;
+      const fileMode = loc.protocol === 'file:';
+      const hostRaw = document.getElementById('demoHost').value.trim();
+      const portRaw = document.getElementById('demoPort').value.trim();
       const p = (document.getElementById('demoPath').value.trim() || 'live/cam1').replace(/^\/+/, '');
       const tok = document.getElementById('demoToken').value.trim();
-      return { h, port, p, tok, http: `http://${h}:${port}`, ws: `ws://${h}:${port}` };
+      const h = hostRaw || (fileMode ? '127.0.0.1' : (loc.hostname || '127.0.0.1'));
+      const port = portRaw || (hostRaw || fileMode ? '8080' : (loc.port || (loc.protocol === 'https:' ? '443' : '80')));
+      const scheme = hostRaw || fileMode ? 'http:' : loc.protocol;
+      const hostname = h.includes(':') && !h.startsWith('[') ? `[${h}]` : h;
+      const sameOrigin = !hostRaw && !portRaw && !fileMode;
+      const http = sameOrigin ? loc.origin : `${scheme}//${hostname}:${port}`;
+      const ws = http.replace(/^http/, 'ws');
+      return { h, port, p, tok, http, ws };
     }
-    function updatePushCmds() {
-      const { h, port, p } = demoBase();
-      document.getElementById('pushCmdsBox').innerHTML = `
-        <p><strong>1. SRT 广电弱网推流（推荐公网/弱网）：</strong></p>
-        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
-  -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \\
-  -f mpegts "srt://${h}:9000?streamid=publish:${p}&amp;latency=120000"</code></pre>
-        <p><strong>2. RTSP 推流（TCP 传输）：</strong></p>
-        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
-  -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \\
-  -f rtsp -rtsp_transport tcp rtsp://${h}:8554/${p}</code></pre>
-        <p><strong>3. RTMP 推流（OBS / FFmpeg 通用）：</strong></p>
-        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
-  -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \\
-  -f flv rtmp://${h}:1935/${p}</code></pre>
-        <p><strong>4. WebRTC WHIP 推流（OBS 30+ 内置 WHIP）：</strong></p>
-        <pre><code>WHIP Server URL: http://${h}:${port}/whip?path=${p}</code></pre>
-      `;
+    function demoQuery(extra) {
+      const { tok } = demoBase();
+      const params = new URLSearchParams();
+      if (tok) params.set('token', tok);
+      if (extra) Object.entries(extra).forEach(([k,v]) => { if (v != null) params.set(k, v); });
+      return params.toString();
     }
-    async function demoPlayAll() {
-      demoStopAll();
-      const { http, ws, p, tok } = demoBase();
-      const q = tok ? ('?token=' + encodeURIComponent(tok)) : '';
-      // WHEP
+    function demoWithQuery(url, query) {
+      if (!query) return url;
+      return url + (url.includes('?') ? '&' : '?') + query;
+    }
+    function demoBuildURL(proto) {
+      const { http, ws, p } = demoBase();
+      const q = demoQuery();
+      const enc = encodeURIComponent(p);
+      const pathURL = p.split('/').map(encodeURIComponent).join('/');
+      switch (proto.kind) {
+        case 'webrtc': return `${http}/whep?path=${enc}${q ? '&' + q : ''}`;
+        case 'flv': return demoWithQuery(`${proto.ws ? ws : http}/${pathURL}.flv`, q);
+        case 'hls': return demoWithQuery(`${http}/live/${pathURL}/index.m3u8`, q);
+        case 'dash': return demoWithQuery(`${http}/dash/${pathURL}/manifest.mpd`, q);
+        case 'fmp4': return demoWithQuery(`${http}/dash/${pathURL}/manifest.mpd`, q); // fMP4 via DASH manifest → dash.js + MSE
+        case 'ts': return demoWithQuery(`${proto.ws ? ws : http}/ts/${pathURL}.ts`, q);
+        default: return '';
+      }
+    }
+    function demoRenderCards() {
+      document.getElementById('protocolGrid').innerHTML = DEMO_PROTOCOLS.map((p, i) => `
+        <div class="p-card" id="card-${p.id}">
+          <div class="p-head">
+            <div class="p-title"><span class="p-dot"></span>${i + 1}. ${p.name} <small>${p.sub}</small></div>
+            <button class="p-btn" onclick="demoPlayOne('${p.id}')">播放</button>
+          </div>
+          <video id="dv-${p.id}" controls autoplay muted playsinline></video>
+          <div class="p-foot">
+            <span class="p-status" id="st-${p.id}">待机</span>
+            <button class="p-btn" onclick="demoStopOne('${p.id}')">停止</button>
+          </div>
+          <div class="p-url" id="u-${p.id}"></div>
+        </div>`).join('');
+    }
+    function demoSetState(id, state, text) {
+      const card = document.getElementById('card-' + id);
+      if (!card) return;
+      card.classList.remove('connecting', 'playing', 'error');
+      if (state) card.classList.add(state);
+      const st = document.getElementById('st-' + id);
+      if (st) st.textContent = text;
+    }
+    function demoSetURL(id, url) {
+      const el = document.getElementById('u-' + id);
+      if (el) { el.textContent = url; el.title = url; }
+    }
+    function demoVideo(id) { return document.getElementById('dv-' + id); }
+    function demoDestroyPlayer(id) {
+      const rec = demoPlayers[id];
+      if (!rec) return;
       try {
-        document.getElementById('dst-whep').textContent = '协商中...';
-        dPC = new RTCPeerConnection();
-        dPC.addTransceiver('video', { direction: 'recvonly' });
-        dPC.addTransceiver('audio', { direction: 'recvonly' });
-        dPC.ontrack = (ev) => { document.getElementById('dv-whep').srcObject = ev.streams[0]; document.getElementById('dst-whep').textContent = '播放中'; };
-        const offer = await dPC.createOffer();
-        await dPC.setLocalDescription(offer);
-        const resp = await fetch(`${http}/whep?path=${encodeURIComponent(p)}${tok ? '&token='+encodeURIComponent(tok) : ''}`, { method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: offer.sdp });
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        await dPC.setRemoteDescription({ type: 'answer', sdp: await resp.text() });
-      } catch (e) { document.getElementById('dst-whep').textContent = '失败: ' + e.message; }
-      // WS-FLV & HTTP-FLV
-      ['wsflv', 'httpflv'].forEach(k => {
-        const url = (k === 'wsflv' ? ws : http) + '/' + p + '.flv' + q;
-        if (window.mpegts && mpegts.getFeatureList().mseLivePlayback) {
-          const pl = mpegts.createPlayer({ type: 'flv', isLive: true, url });
-          const v = document.getElementById('dv-' + k);
-          pl.attachMediaElement(v); pl.load(); pl.play();
-          v.onplaying = () => document.getElementById('dst-' + k).textContent = '播放中';
-          dFlv[k] = pl;
+        if (rec.pc) { rec.pc.getSenders().forEach(s => { try { s.track && s.track.stop(); } catch (_) {} }); rec.pc.close(); }
+        if (rec.player) {
+          // mpegts.js destroy() can reject when the network stream is already gone.
+          const r = rec.player.destroy();
+          if (r && typeof r.catch === 'function') r.catch(() => {});
         }
-      });
-      // HLS
-      const hlsUrl = `${http}/live/${p}/index.m3u8${q}`;
-      const vh = document.getElementById('dv-hls');
-      vh.onplaying = () => document.getElementById('dst-hls').textContent = '播放中';
-      if (window.Hls && Hls.isSupported()) { dHls = new Hls({ lowLatencyMode: true }); dHls.loadSource(hlsUrl); dHls.attachMedia(vh); }
-      else { vh.src = hlsUrl; }
+        if (rec.hls) rec.hls.destroy();
+        if (rec.dash) rec.dash.reset();
+      } catch (_) { /* best-effort teardown */ }
+      delete demoPlayers[id];
+    }
+    function demoResetVideo(id) {
+      const v = demoVideo(id);
+      if (!v) return;
+      v.onplaying = null; v.onerror = null; v.onwaiting = null;
+      v.pause();
+      try { v.srcObject = null; } catch (_) {}
+      v.removeAttribute('src');
+      v.load();
+    }
+    function demoStopOne(id) {
+      demoDestroyPlayer(id);
+      demoResetVideo(id);
+      demoSetState(id, '', '已停止');
     }
     function demoStopAll() {
-      if (dPC) { dPC.close(); dPC = null; }
-      Object.values(dFlv).forEach(pl => pl.destroy()); dFlv = {};
-      if (dHls) { dHls.destroy(); dHls = null; }
-      ['whep', 'wsflv', 'httpflv', 'hls'].forEach(k => {
-        const v = document.getElementById('dv-' + k);
-        v.pause(); v.srcObject = null; v.removeAttribute('src'); v.load();
-        document.getElementById('dst-' + k).textContent = '待机';
+      DEMO_PROTOCOLS.forEach(p => demoStopOne(p.id));
+      document.getElementById('demoSummary').textContent = '已停止全部播放';
+    }
+    function demoPlayAll() {
+      DEMO_PROTOCOLS.forEach(p => demoPlayOne(p.id));
+      demoRefreshStreams();
+    }
+    function demoFriendlyError(err) {
+      const msg = String(err && err.message || err || '未知错误');
+      if (/Failed to fetch|NetworkError|Load failed|ECONNREFUSED/i.test(msg)) {
+        return '无法连接服务：检查 Host/端口、HTTPS 混合内容、CORS 或服务是否启动';
+      }
+      if (/HTTP 401|HTTP 403/i.test(msg)) return '鉴权失败：请填写正确 Token，或检查 IP 黑白名单';
+      if (/HTTP 404/i.test(msg)) return '流不存在或尚未发布：先推流并点击“刷新在线流”';
+      if (/HTTP 415/i.test(msg)) return '服务端不接受该编码/ SDP：建议使用 H.264 + AAC';
+      if (/HTTP 503/i.test(msg)) return '等待编码参数或首个分片超时：请从关键帧开始推流';
+      if (/not supported|Unsupported|codec/i.test(msg)) return '当前浏览器/MSE 不支持该编码或封装：换 H.264/AAC 或使用 WebRTC';
+      if (/ICE|DTLS|timeout/i.test(msg)) return 'WebRTC 协商成功但媒体未连通：检查 UDP 安全组 / STUN / TURN';
+      return msg;
+    }
+    function demoBindPlaying(id, t0) {
+      const v = demoVideo(id);
+      v.onplaying = () => demoSetState(id, 'playing', `播放中 · 首屏 ${Math.round(performance.now() - t0)} ms`);
+      v.onwaiting = () => {
+        const card = document.getElementById('card-' + id);
+        if (card && !card.classList.contains('error')) demoSetState(id, 'connecting', '缓冲中…');
+      };
+      v.onerror = () => {
+        const err = v.error;
+        if (err) demoSetState(id, 'error', `解码/网络错误 (${err.code})：${demoFriendlyError(err.message || 'media error')}`);
+      };
+    }
+    async function demoPlayOne(id) {
+      const proto = DEMO_PROTOCOLS.find(x => x.id === id);
+      if (!proto) return;
+      demoStopOne(id);
+      const t0 = performance.now();
+      const url = demoBuildURL(proto);
+      demoSetURL(id, url);
+      demoSetState(id, 'connecting', proto.kind === 'webrtc' ? 'SDP 协商 / ICE 连接中…' : '连接中…');
+      try {
+        if (proto.kind === 'webrtc') await demoPlayWHEP(id, url, t0);
+        else if (proto.kind === 'flv' || proto.kind === 'ts') demoPlayMSE(id, url, proto.kind, t0);
+        else if (proto.kind === 'hls') demoPlayHLS(id, url, t0, proto.ll);
+        else if (proto.kind === 'dash') await demoPlayDASH(id, url, t0);
+        else demoPlayNative(id, url, t0);
+      } catch (err) {
+        demoDestroyPlayer(id);
+        demoSetState(id, 'error', '失败：' + demoFriendlyError(err));
+      }
+    }
+    async function demoPlayWHEP(id, url, t0) {
+      if (!window.RTCPeerConnection) throw new Error('当前浏览器不支持 WebRTC');
+      const pc = new RTCPeerConnection();
+      demoPlayers[id] = { pc };
+      pc.addTransceiver('video', { direction: 'recvonly' });
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+      pc.ontrack = ev => {
+        const v = demoVideo(id);
+        if (v.srcObject !== ev.streams[0]) v.srcObject = ev.streams[0];
+        const play = v.play();
+        if (play && play.catch) play.catch(() => {});
+      };
+      pc.oniceconnectionstatechange = () => {
+        if (['failed', 'disconnected', 'closed'].includes(pc.iceConnectionState)) {
+          demoSetState(id, 'error', `ICE ${pc.iceConnectionState}：检查 UDP 端口范围 / NAT / TURN`);
+        }
+      };
+      demoBindPlaying(id, t0);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      const { tok } = demoBase();
+      const headers = { 'Content-Type': 'application/sdp' };
+      if (tok) headers.Authorization = 'Bearer ' + tok;
+      const resp = await fetch(url, { method: 'POST', headers, body: offer.sdp });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} ${await resp.text()}`);
+      const answer = await resp.text();
+      await pc.setRemoteDescription({ type: 'answer', sdp: answer });
+      demoSetState(id, 'connecting', 'SDP 已接受，等待 ICE / 首帧…');
+    }
+    function demoPlayMSE(id, url, kind, t0) {
+      if (!window.mpegts || !mpegts.getFeatureList().mseLivePlayback) {
+        // HTTP-TS cannot be fed to a plain <video> without MSE. HTTP-fMP4 can.
+        throw new Error('mpegts.js 未加载或浏览器不支持 MSE（检查 CDN / 网络）');
+      }
+      const player = mpegts.createPlayer(
+        { type: kind === 'ts' ? 'mpegts' : 'flv', isLive: true, url },
+        { enableWorker: false, liveBufferLatencyChasing: true, lazyLoad: false }
+      );
+      demoPlayers[id] = { player };
+      const v = demoVideo(id);
+      demoBindPlaying(id, t0);
+      player.on(mpegts.Events.ERROR, (type, detail, info) => {
+        const reason = info && info.msg ? info.msg : detail;
+        demoSetState(id, 'error', `${type}/${detail}：${demoFriendlyError(reason)}`);
+        try { player.pause(); } catch (_) {}
       });
+      player.attachMediaElement(v);
+      player.load();
+      const p = player.play();
+      if (p && p.catch) p.catch(err => {
+        if (err && err.name !== 'AbortError') demoSetState(id, 'error', demoFriendlyError(err));
+      });
+    }
+    function demoPlayHLS(id, url, t0, lowLatency) {
+      const v = demoVideo(id);
+      demoBindPlaying(id, t0);
+      if (window.Hls && Hls.isSupported()) {
+        const hls = new Hls({
+          lowLatencyMode: !!lowLatency,
+          liveSyncDurationCount: 3,
+          manifestLoadingTimeOut: 10000,
+          levelLoadingTimeOut: 10000,
+          fragLoadingTimeOut: 20000,
+        });
+        demoPlayers[id] = { hls };
+        hls.on(Hls.Events.ERROR, (_ev, data) => {
+          if (!data.fatal) return;
+          let msg = data.details || data.type;
+          if (data.response && data.response.code) msg += ` (HTTP ${data.response.code})`;
+          demoSetState(id, 'error', 'HLS：' + demoFriendlyError(msg));
+          // hls.js itself retries network errors according to its config. Do
+          // not call startLoad() after destroy()/stop, and do not spin on 404.
+        });
+        hls.loadSource(url);
+        hls.attachMedia(v);
+        const p = v.play();
+        if (p && p.catch) p.catch(() => {});
+      } else if (v.canPlayType('application/vnd.apple.mpegurl')) {
+        v.src = url;
+        const p = v.play();
+        if (p && p.catch) p.catch(() => {});
+      } else {
+        throw new Error('hls.js 不可用且浏览器不原生支持 HLS');
+      }
+    }
+    async function demoPlayDASH(id, url, t0) {
+      if (!window.dashjs) throw new Error('dash.js 未加载（检查 CDN / 网络）');
+      if (!dashjs.supportsMediaSource()) throw new Error('浏览器不支持 MSE，无法播放 DASH');
+      const player = dashjs.MediaPlayer().create();
+      demoPlayers[id] = { dash: player };
+      const v = demoVideo(id);
+      demoBindPlaying(id, t0);
+      player.on(dashjs.MediaPlayer.events.ERROR, ev => {
+        const err = ev.error || {};
+        const msg = err.message || (ev.event && ev.event.type) || 'DASH error';
+        // Non-fatal segment retries are common during live window sliding.
+        if (err.level === 'warning' || ev.error && ev.error.level === 'warning') return;
+        demoSetState(id, 'error', 'DASH：' + demoFriendlyError(msg));
+      });
+      player.initialize(v, url, true);
+      player.updateSettings({ streaming: { lowLatencyEnabled: true, liveDelay: 2 } });
+    }
+    function demoPlayNative(id, url, t0) {
+      const v = demoVideo(id);
+      demoBindPlaying(id, t0);
+      v.src = url;
+      v.load();
+      const p = v.play();
+      if (p && p.catch) p.catch(err => {
+        if (err && err.name !== 'AbortError') demoSetState(id, 'error', demoFriendlyError(err));
+      });
+    }
+
+    async function demoRefreshStreams() {
+      const { http } = demoBase();
+      const sel = document.getElementById('demoStreams');
+      try {
+        const resp = await fetch(demoWithQuery(`${http}/api/v1/paths`, demoQuery()));
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        const paths = data.paths || [];
+        const prev = sel.value;
+        sel.innerHTML = '<option value="">— 选择在线流 —</option>' + paths.map(x => {
+          const codecs = (x.Tracks || []).map(t => t.Codec).join('+');
+          return `<option value="${escapeHTML(x.Name)}">${escapeHTML(x.Name)} · ${x.HasPublisher ? 'LIVE' : 'retain'} · ${escapeHTML(codecs || 'no tracks')}</option>`;
+        }).join('');
+        if (prev) sel.value = prev;
+        const current = paths.find(x => x.Name === document.getElementById('demoPath').value.replace(/^\/+/, ''));
+        const tracks = current ? (current.Tracks || []) : [];
+        const box = document.getElementById('demoCodecs');
+        if (!tracks.length) {
+          box.innerHTML = `<span class="qm-codec warn">当前路径未发布 / 无轨道（在线 ${paths.length} 路）</span>`;
+        } else {
+          box.innerHTML = tracks.map(t => {
+            const unsupported = !['h264', 'aac'].includes(String(t.Codec).toLowerCase());
+            return `<span class="qm-codec${unsupported ? ' warn' : ''}">${escapeHTML(t.Kind === 0 ? 'video' : 'audio')}: ${escapeHTML(t.Codec)} · track ${t.ID}${unsupported ? ' · 浏览器支持需实测' : ''}</span>`;
+          }).join('');
+        }
+        document.getElementById('demoSummary').textContent = `服务可达 · ${paths.length} 条路径 · ${new Date().toLocaleTimeString()}`;
+      } catch (err) {
+        document.getElementById('demoSummary').textContent = '路径 API 不可用：' + demoFriendlyError(err);
+      }
+    }
+
+    async function demoCheckAll() {
+      const { http, p } = demoBase();
+      const q = demoQuery();
+      const pathURL = p.split('/').map(encodeURIComponent).join('/');
+      const checks = [
+        ['HLS', `${http}/live/${pathURL}/index.m3u8`],
+        ['DASH', `${http}/dash/${pathURL}/manifest.mpd`],
+        ['FLV', `${http}/${pathURL}.flv`],
+        ['TS', `${http}/ts/${pathURL}.ts`],
+      ];
+      document.getElementById('demoSummary').textContent = '预检中…（每个探测最多等待 4 秒）';
+      const results = await Promise.all(checks.map(async ([name, url]) => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 4000);
+        try {
+          // GET + abort after response headers: these endpoints stream forever,
+          // so fetch() resolves on headers and the body is immediately canceled.
+          const resp = await fetch(demoWithQuery(url, q), { signal: ctrl.signal, cache: 'no-store' });
+          if (!resp.ok) return `${name}: HTTP ${resp.status}`;
+          if (resp.body && resp.body.cancel) await resp.body.cancel().catch(() => {});
+          return `${name}: OK`;
+        } catch (err) {
+          return err.name === 'AbortError' ? `${name}: 超时/无首包` : `${name}: 不可达`;
+        } finally { clearTimeout(timer); }
+      }));
+      document.getElementById('demoSummary').textContent = results.join(' · ');
+    }
+
+    async function demoLoadRecordings() {
+      const { http } = demoBase();
+      const list = document.getElementById('vodList');
+      list.innerHTML = '<span style="font-size:12px;color:var(--muted)">加载中…</span>';
+      try {
+        const resp = await fetch(demoWithQuery(`${http}/api/v1/recordings`, demoQuery()));
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        const recs = data.recordings || [];
+        if (!recs.length) {
+          list.innerHTML = '<span style="font-size:12px;color:var(--muted)">暂无 MP4。可调用 /api/v1/recordings/start?path=…&duration=15s 生成一段录像。</span>';
+          return;
+        }
+        list.innerHTML = recs.slice(0, 30).map(r => `
+          <div class="qm-vod-item">
+            <span class="name" title="${escapeHTML(r.name)}">${escapeHTML(r.name)}</span>
+            <span>${(r.size / 1048576).toFixed(2)} MB</span>
+            <button data-vod="${escapeHTML(r.vod_url || ('/vod/' + r.name))}">播放</button>
+          </div>`).join('');
+        list.querySelectorAll('button[data-vod]').forEach(btn => {
+          btn.onclick = () => demoPlayVOD(btn.getAttribute('data-vod'));
+        });
+      } catch (err) {
+        list.innerHTML = `<span style="font-size:12px;color:#fca5a5">录像列表加载失败：${escapeHTML(demoFriendlyError(err))}</span>`;
+      }
+    }
+    function demoPlayVOD(pathOrURL) {
+      const { http } = demoBase();
+      const url = /^https?:/i.test(pathOrURL) ? pathOrURL : http + pathOrURL;
+      const v = document.getElementById('dv-vod');
+      v.style.display = 'block';
+      v.src = demoWithQuery(url, demoQuery());
+      v.play().catch(() => {});
+      v.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    function updatePushCmds() {
+      const { h, port, p } = demoBase();
+      const host = h || '127.0.0.1';
+      document.getElementById('pushCmdsBox').innerHTML = `
+        <p><strong>1. SRT 广电弱网推流（推荐公网/弱网；默认 UDP 9000）：</strong></p>
+        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
+  -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \\
+  -f mpegts "srt://${host}:9000?streamid=publish:${p}&amp;latency=120000"</code></pre>
+        <p><strong>2. RTSP 推流（TCP 传输；默认 8554）：</strong></p>
+        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
+  -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \\
+  -f rtsp -rtsp_transport tcp rtsp://${host}:8554/${p}</code></pre>
+        <p><strong>3. RTMP 推流（OBS / FFmpeg 通用；默认 1935）：</strong></p>
+        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
+  -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \\
+  -f flv rtmp://${host}:1935/${p}</code></pre>
+        <p><strong>4. WebRTC WHIP 推流（OBS 30+ / 浏览器；HTTPS 或 localhost 才能取摄像头）：</strong></p>
+        <pre><code>WHIP Server URL: ${location.protocol}//${host}:${port}/whip?path=${p}</code></pre>
+        <p><strong>5. 本地文件循环推成 H.264 + AAC（替换 input.mp4）：</strong></p>
+        <pre><code>ffmpeg -re -stream_loop -1 -i input.mp4 -c:v libx264 -g 50 -c:a aac \\
+  -f rtsp -rtsp_transport tcp rtsp://${host}:8554/${p}</code></pre>
+      `;
     }
 
     const hash = location.hash.replace('#', '');

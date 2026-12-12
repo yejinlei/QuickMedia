@@ -10,7 +10,54 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestRecordingStartValidationAndDuplicate(t *testing.T) {
+	dir := t.TempDir()
+	rm := newRecordingManager(dir, "127.0.0.1:18554")
+
+	if _, err := rm.start("", 0); err == nil {
+		t.Fatal("empty path should be rejected")
+	}
+	// Starting a nonexistent stream still creates the task immediately; the
+	// ffmpeg process fails asynchronously. Use a long duration and cancel it
+	// through stop() to avoid leaking the child process.
+	task, err := rm.start("live/cam 01", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.File != "live_cam_01-"+task.StartedAt.Format("20060102-150405")+".mp4" {
+		t.Fatalf("unsafe file name: %q", task.File)
+	}
+	if _, err := rm.start("live/cam 01", time.Minute); err == nil {
+		t.Fatal("duplicate recording should be rejected")
+	}
+	if len(rm.active()) != 1 {
+		t.Fatalf("active=%d want 1", len(rm.active()))
+	}
+	// ffmpeg exits quickly on a missing RTSP source; stop must be idempotent
+	// enough to return once the task is gone.
+	_ = rm.stop("live/cam 01")
+}
+
+func TestRecordingStartHTTPAndBadDuration(t *testing.T) {
+	h := newVODHandler(t.TempDir(), "127.0.0.1:18554")
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost,
+		"/api/v1/recordings/start?path=cam&duration=nope", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad duration status=%d want 400", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost,
+		"/api/v1/recordings/stop?path=never", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("stop missing task status=%d want 404", rec.Code)
+	}
+}
 
 func TestVODListAndRangeSeek(t *testing.T) {
 	dir := t.TempDir()

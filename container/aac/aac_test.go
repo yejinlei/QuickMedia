@@ -66,8 +66,8 @@ func TestAACSequenceTag(t *testing.T) {
 		t.Fatal("sequence start must be marked Config and Key")
 	}
 
-	// ffmpeg writes A1 01 12 10 for 44100 Hz stereo.
-	want := []byte{0xA1, 0x01, 0x12, 0x10}
+	// AF 00 followed by the 44100 Hz stereo AudioSpecificConfig.
+	want := []byte{0xAF, 0x00, 0x12, 0x10}
 	if !bytes.Equal(f.Data, want) {
 		t.Fatalf("sequence tag = % x, want % x", f.Data, want)
 	}

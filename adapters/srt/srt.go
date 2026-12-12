@@ -272,6 +272,12 @@ func extractSRTToken(sid string) string {
 // DialPull connects as an SRT Caller to remoteAddr and ingests its MPEG-TS
 // stream into mgr under localPath until ctx is cancelled.
 func DialPull(ctx context.Context, mgr *path.Manager, remoteAddr, streamID, localPath string, latency time.Duration) error {
+	return DialPullWithCallback(ctx, mgr, remoteAddr, streamID, localPath, latency, nil)
+}
+
+// DialPullWithCallback is DialPull plus an onConnected notification fired
+// after the SRT handshake succeeds (before media parsing blocks).
+func DialPullWithCallback(ctx context.Context, mgr *path.Manager, remoteAddr, streamID, localPath string, latency time.Duration, onConnected func()) error {
 	cfg := gosrt.DefaultConfig()
 	cfg.StreamId = streamID
 	if latency > 0 {
@@ -282,6 +288,9 @@ func DialPull(ctx context.Context, mgr *path.Manager, remoteAddr, streamID, loca
 		return err
 	}
 	defer conn.Close()
+	if onConnected != nil {
+		onConnected()
+	}
 	go func() {
 		<-ctx.Done()
 		conn.Close()
@@ -385,6 +394,7 @@ func (a *srtPlayAdapter) Play(ctx context.Context, s registry.PlaySession) (regi
 		_, werr := a.conn.Write(chunk)
 		return werr
 	})
+	mux.InitFromTracks(s.Tracks())
 	for {
 		u, err := sub.ReadUnit(ctx)
 		if err != nil {

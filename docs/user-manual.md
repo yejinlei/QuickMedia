@@ -1,263 +1,798 @@
 # QuickMedia 用户手册
 
-> **QuickMedia** 是一款基于 Go 1.24+ 开发的单二进制、高性能、易扩展多协议流媒体服务器，聚焦**浏览器超低延迟播放**与**广电弱网传输**，支持多实例横向扩展与内嵌 Web 可观测管理控制台。
+> 版本：v0.x-dev | 适配二进制：`cmd/quickmedia` 单文件 | 架构细节见 `architecture-manual.md`
 
 ---
 
-## 1. 快速开始
+## 目录
 
-### 1.1 环境要求
-- **Go 1.24+**（仅源码编译需要；编译产物为单二进制，零运行时外部依赖）
-- **FFmpeg**（可选，用于推拉流测试及 AAC→Opus 轻量音频转码）
+1. [快速上手](#1-快速上手)
+2. [运行参数与配置文件](#2-运行参数与配置文件)
+3. [协议全景](#3-协议全景)
+4. [推拉流工作流](#4-推拉流工作流)
+5. [推流案例（FFmpeg）](#5-推流案例ffmpeg)
+6. [拉流案例（FFmpeg）](#6-拉流案例ffmpeg)
+7. [完整应用场景](#7-完整应用场景)
+8. [安全策略](#8-安全策略)
+9. [Web 控制台与 API](#9-web-控制台与-api)
+10. [性能与部署](#10-性能与部署)
+11. [常见问题](#11-常见问题)
 
-### 1.2 编译与运行
+---
+
+## 1. 快速上手
+
+### 1.1 编译
+
 ```bash
-# 克隆仓库
-git clone https://github.com/yejinlei/QuickMedia.git
-cd QuickMedia
+go build ./cmd/quickmedia
+GOOS=linux GOARCH=amd64 go build -o quickmedia-linux ./cmd/quickmedia
+GOOS=windows GOARCH=amd64 go build -o quickmedia.exe ./cmd/quickmedia
+```
 
-# 编译当前平台单二进制
-go build -o quickmedia ./cmd/quickmedia
+### 1.2 启动
 
-# 交叉编译 Linux amd64 静态二进制
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o quickmedia-linux ./cmd/quickmedia
-
-# 启动默认服务
+```bash
+# 默认: RTSP :8554 / RTMP :1935 / HTTP :8080 / SRT :9000
 ./quickmedia
+
+# 关键参数覆盖
+./quickmedia -rtsp :18554 -http :18080 -segdur 2s
+
+# 读取 JSON 配置
+./quickmedia -config config.json
 ```
 
-启动后默认监听端口：
-- **RTSP / RTSPS**：`:8554`（UDP RTP `:8000`，RTCP `:8001`）
-- **RTMP / RTMPS**：`:1935`
-- **SRT**：`:9000`（UDP）
-- **HTTP（Web UI / WS-FLV / HTTP-FLV / HLS / WebRTC / API / Metrics）**：`:8080`
+### 1.3 推 → 拉 快速验证
 
-打开浏览器访问 **`http://127.0.0.1:8080/ui/`** 即可进入可观测与管理控制台。
+```mermaid
+flowchart LR
+    A[FFmpeg 测试源] -->|RTSP TCP| B[(QuickMedia<br/>:8554 / :8080)]
+    B -->|HLS| C[iPhone / Safari]
+    B -->|HTTP-FLV| D[WebMSE<br/>mpegts.js]
+    B -->|DASH| E[智能 TV]
+    B -->|RTSP| F[VLC]
+
+    style A fill:#ff9966
+    style B fill:#66b3ff,stroke:#0066cc,stroke-width:2px
+    style C fill:#99cc99
+    style D fill:#99cc99
+    style E fill:#99cc99
+    style F fill:#99cc99
+```
+
+```bash
+# 终端 1: 推
+ffmpeg -re -f lavfi -i testsrc2=size=640x360:rate=25 \
+  -c:v libx264 -preset veryfast -bf 0 -g 50 -an \
+  -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/demo
+
+# 终端 2: 拉 HLS
+ffmpeg -i http://127.0.0.1:8080/live/demo/index.m3u8 -t 10 -f null -
+
+# 终端 2 (Web): 访问内置 Demo
+# 浏览器打开 http://127.0.0.1:8080/demo/
+```
 
 ---
 
-## 2. 命令行参数参考
+## 2. 运行参数与配置文件
 
-| 参数 | 默认值 | 说明 |
-| :--- | :--- | :--- |
-| `-rtsp` | `:8554` | RTSP 控制端口 |
-| `-rtsp-cert` / `-rtsp-key` | 空 | PEM 证书与私钥，配置后同端口启用 **RTSPS** |
-| `-rtp` / `-rtcp` | `:8000` / `:8001` | RTSP UDP RTP/RTCP 端口 |
-| `-rtmp` | `:1935` | RTMP 监听端口 |
-| `-rtmp-cert` / `-rtmp-key` | 空 | PEM 证书与私钥，配置后同端口启用 **RTMPS** |
-| `-srt` | `:9000` | SRT UDP 监听地址（留空禁用 SRT） |
-| `-srt-latency` | `120ms` | SRT ARQ 弱网抗丢包延迟窗口 |
-| `-http` | `:8080` | HTTP 统一监听地址（UI/FLV/WS-FLV/HLS/WebRTC/API/Metrics） |
-| `-hlsdir` | 空 | HLS 切片目录（留空使用内存存储） |
-| `-hlspath` | `/live/` | HLS 挂载路径前缀 |
-| `-segdur` / `-segcount` | `1s` / `4` | HLS 切片时长与保留切片数 |
-| `-llhls` | `false` | 启用 **LL-HLS（fMP4/CMAF，200ms part）** |
-| `-wheppath` / `-whippath` | `/whep` / `/whip` | WebRTC 拉流/推流信令端点 |
-| `-stun` | 空 | WebRTC STUN 服务器地址（如指向 QuickRelay） |
-| `-webtoken` | 空 | WebRTC Bearer 鉴权令牌 |
-| `-ring` | `512` | 单订阅者环形队列深度 |
-| `-retain` | `5s` | 发布者断开后的路径保留窗口 |
-| `-heartbeat` | `10s` | 慢消费者超时时间 |
-| `-node-id` | 自动生成 | 集群节点唯一标识 |
-| `-cluster-peers` | 空 | 逗号分隔的集群 Peer HTTP 地址（如 `10.0.0.2:8080,10.0.0.3:8080`） |
-| `-security-file` | 空 | 可选 JSON 文件路径，用于持久化安全策略（重启自动加载） |
+QuickMedia 的配置有两种方式：命令行 flag（优先级高）和 JSON 配置文件（`-config` 指定）。两者字段一一对应。
+
+### 2.1 命令行参数总表
+
+#### 监听端口与协议
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `-rtsp` | `:8554` | RTSP/TCP 控制端口 |
+| `-rtsp-cert`, `-rtsp-key` | （空） | PEM 证书/密钥 → 启用 RTSPS |
+| `-rtmp` | `:1935` | RTMP 监听地址 |
+| `-rtmp-cert`, `-rtmp-key` | （空） | 启用 RTMPS |
+| `-http` | `:8080` | HTTP（HLS/DASH/FLV/TS/API/控制台） |
+| `-rtp` | `:8000` | UDP RTP even 端口 |
+| `-rtcp` | `:8001` | UDP RTCP（默认 RTP+1） |
+| `-srt` | `:9000` | SRT Listener UDP；空字符串禁用 |
+| `-srt-latency` | `120ms` | SRT ARQ 窗口 |
+
+#### 分片与 HLS
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `-segdur` | `1s` | HLS / DASH 分片时长 |
+| `-segcount` | `4` | HLS 保留分片数 |
+| `-hlspath` | `/live/` | HLS HTTP 挂点前缀 |
+| `-hlsdir` | （空=RAM） | 分片落盘目录 |
+| `-llhls` | `false` | Low-Latency HLS (fMP4/CMAF) |
+| `-ring` | `512` | 每订阅者队列深度 |
+
+#### 路径生命周期
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `-retain` | `5s` | 发布者离开后路径保留 |
+| `-heartbeat` | `10s` | 慢消费者超时 |
+| `-recdir` | `./recordings` | MP4 录像 + `/vod/` 回放目录 |
+
+#### WebRTC
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `-stun` | （空） | STUN URL；空则仅 host candidates |
+| `-webtoken` | （空） | Bearer Token |
+| `-wheppath` | `/whep` | WHEP（播放）HTTP 路径 |
+| `-whippath` | `/whip` | WHIP（发布）HTTP 路径 |
+
+#### 集群
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `-node-id` | （自动） | 集群节点 ID |
+| `-cluster-peers` | （空） | Peer HTTP 地址，逗号分隔 |
+
+#### 其他
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `-security-file` | （空） | 安全策略持久化 JSON |
+| `-config` | （空） | JSON 配置文件 |
+
+### 2.2 JSON 配置文件
+
+命令行 flag 和 JSON 文件字段一一对应，JSON 字段名采用 `snake_case`：
+
+```jsonc
+// config.json — 完整字段表
+{
+  // === 监听 ===
+  "rtsp_addr":     ":8554",           // -rtsp
+  "rtmp_addr":     ":1935",           // -rtmp
+  "http_addr":     ":8080",           // -http
+  "rtp_addr":      ":8000",           // -rtp
+  "rtcp_addr":     ":8001",           // -rtcp
+  "srt_addr":      ":9000",           // -srt
+
+  // === 分片 / HLS ===
+  "segment_dur":    "2s",             // -segdur  字符串形式的 duration
+  "segment_count":  4,                // -segcount
+  "hls_path":       "/live/",         // -hlspath
+  "hls_dir":        "",               // -hlsdir
+  "ll_hls":         false,            // -llhls
+  "ring_size":      512,              // -ring
+
+  // === 路径生命周期 ===
+  "retain_window":    "5s",           // -retain
+  "heartbeat":        "10s",          // -heartbeat
+  "record_dir":       "./recordings", // -recdir
+
+  // === WebRTC ===
+  "stun_server":      "",             // -stun
+  "webrtc_token":     "",             // -webtoken
+  "whip_path":        "/whip",        // -whippath
+  "whep_path":        "/whep",        // -wheppath
+
+  // === 集群 ===
+  "node_id":          "node-a",       // -node-id
+  "cluster_peers":    "10.0.0.2:18080,10.0.0.3:18080",  // -cluster-peers
+
+  // === 安全 ===
+  "security_file":    "./security.json"   // -security-file
+}
+```
+
+启动时优先读取 JSON，命令行 flag 覆盖同名字段：
+
+```bash
+# 读配置文件 + 覆盖一个端口
+./quickmedia -config config.json -http :18080
+```
+
+### 2.3 security.json（热更新）
+
+运行中修改几秒内自动加载：
+
+```jsonc
+// security.json
+{
+  // === 推拉流 CIDR 白名单 ===
+  // IPv4/IPv6 CIDR; "0.0.0.0/0" 代表全部; 空数组 = 拒绝全部
+  "allow_publish":   ["10.0.0.0/8", "192.168.1.0/24"],
+  "allow_subscribe": ["0.0.0.0/0"],
+
+  // === 推拉流 Token ===
+  // 空数组 = 不校验; 多个 token 任选其一
+  "publish_tokens":   ["secret-publish-1234"],
+  "subscribe_tokens": ["secret-sub-5678"],
+
+  // === 细粒度: 按 path 匹配 ===
+  // 优先于 allow_publish/subscribe 和 *_tokens
+  "paths": [
+    {
+      "match":      "cctv-*",
+      "allow_ip":   ["192.168.1.0/24"],
+      "tokens":     ["cctv-only-token"]
+    }
+  ]
+}
+```
+
+Token 在 URL 中传递：
+
+```bash
+# RTSP: query 或 userinfo (FFmpeg 5.1+)
+ffmpeg ... -f rtsp "rtsp://host:8554/cctv01?token=cctv-only-token"
+ffmpeg ... -f rtsp "rtsp://token:cctv-only-token@host:8554/cctv01"
+
+# HTTP: query
+curl "http://host:8080/live/cctv01/index.m3u8?token=cctv-only-token"
+# Token 自动传播到所有 .ts / .m4s 分片
+```
 
 ---
 
-## 3. 多协议推流与拉流指南
+## 3. 协议全景
 
-### 3.1 广电弱网推流（SRT）
-```bash
-# FFmpeg 通过 SRT 推流（兼容 publish:<path> 或 #!::r=<path>,m=publish）
-ffmpeg -re -i input.mp4 -c:v libx264 -preset ultrafast -tune zerolatency -c:a aac \
-  -f mpegts "srt://127.0.0.1:9000?streamid=publish:live/cam1&latency=120000"
+### 3.1 推拉流协议矩阵
 
-# FFplay 通过 SRT 拉流
-ffplay "srt://127.0.0.1:9000?streamid=read:live/cam1"
+```mermaid
+flowchart LR
+    subgraph 推流协议
+        RTSP["RTSP/TCP :8554"]
+        RTMP["RTMP :1935"]
+        SRT["SRT :9000"]
+        WHIP["WebRTC /whip"]
+    end
+
+    subgraph QuickMedia
+        MGR["Path Manager"]
+        REG["Codec Registry"]
+        RING["Ring Buffer<br/>(零拷贝)"]
+    end
+
+    subgraph 拉流协议
+        HLS["HLS /live/..."]
+        DASH["DASH /dash/..."]
+        FLV["HTTP-FLV"]
+        TS["HTTP-TS /ts/..."]
+        FMP4["HTTP-fMP4"]
+        WHEP["WebRTC /whep"]
+    end
+
+    RTSP --> MGR
+    RTMP --> MGR
+    SRT --> MGR
+    WHIP --> MGR
+    MGR --> RING
+    RING --> REG
+    REG --> HLS
+    REG --> DASH
+    REG --> FLV
+    REG --> TS
+    REG --> FMP4
+    REG --> WHEP
+
+    style RTSP fill:#ff9966
+    style RTMP fill:#ff9966
+    style SRT fill:#ff9966
+    style WHIP fill:#ff9966
+    style HLS fill:#99cc99
+    style DASH fill:#99cc99
+    style FLV fill:#99cc99
+    style TS fill:#99cc99
+    style FMP4 fill:#99cc99
+    style WHEP fill:#99cc99
+    style MGR fill:#66b3ff,stroke:#0066cc,stroke-width:2px
+    style REG fill:#66b3ff,stroke:#0066cc,stroke-width:2px
+    style RING fill:#66b3ff,stroke:#0066cc,stroke-width:2px
 ```
 
-### 3.2 RTSP / RTMP 推拉流
-```bash
-# FFmpeg RTSP TCP 推流
-ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -c:v libx264 -preset ultrafast -tune zerolatency -g 25 \
-  -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/live/cam1
+### 3.2 编解码支持
 
-# FFmpeg RTMP 推流
-ffmpeg -re -i input.mp4 -c copy -f flv rtmp://127.0.0.1:1935/live/cam1
+| | 容器 | RTP | 备注 |
+|---|---|---|---|
+| **H.264** | ✅ AVCC | ✅ | 全链路 |
+| **AAC** | ✅ RFC 3640 | ✅ | 音视频双轨 |
+| **Opus** | ✅ | ✅ | WebRTC |
+| **H.265 (HEVC)** | ⚠️ 部分 | ⚠️ | RFC 7798 RTP，MSE 封装待补 |
 
-# RTSP / RTMP 拉流
-ffplay rtsp://127.0.0.1:8554/live/cam1
-ffplay rtmp://127.0.0.1:1935/live/cam1
+### 3.3 URL 路径约定
+
+Manager 内部 path key 决定 URL 匹配：
+
+```
+Manager "demo"         → /demo.flv, /ts/demo, /live/demo/index.m3u8, /dash/demo/manifest.mpd
+Manager "live/camera"  → /live/camera.flv, /live/live/camera/index.m3u8  ← 双 live/ 前缀
 ```
 
-### 3.3 浏览器超低延迟播放
-- **WS-FLV**（配合 `mpegts.js` / `flv.js`，毫秒级首屏）：`ws://127.0.0.1:8080/live/cam1.flv`
-- **HTTP-FLV**：`http://127.0.0.1:8080/live/cam1.flv`
-- **HLS / LL-HLS**：`http://127.0.0.1:8080/live/cam1/index.m3u8`（启动加 `-llhls` 切换 fMP4 低延迟切片）
-- **WebRTC (WHEP / WHIP)**：
-  - 拉流：`POST http://127.0.0.1:8080/whep?path=live/cam1`（Body 为 SDP Offer）
-  - 推流：`POST http://127.0.0.1:8080/whip?path=live/cam1`（Body 为 SDP Offer）
-- **MoQ (Media-over-QUIC 对象流)**：
-  - 拉流：`GET http://127.0.0.1:8080/moq?path=live/cam1`（兼容 HTTP/2 & HTTP/3 流式传输，支持安全 Token 鉴权）
-- **HTTP-TS / WS-TS**：
-  - HTTP-TS：`http://127.0.0.1:8080/ts/live/cam1.ts`
-  - WS-TS：`ws://127.0.0.1:8080/ts/live/cam1.ts`
-- **MPEG-DASH / HTTP-fMP4**：
-  - DASH 清单：`http://127.0.0.1:8080/dash/live/cam1/manifest.mpd`
-  - HTTP-fMP4：`http://127.0.0.1:8080/fmp4/live/cam1.mp4`
+推流 URL 与 Manager key 的映射：
+
+```
+rtsp://host:8554/demo       → "demo"
+rtsp://host:8554/live/cam   → "live/cam"
+rtmp://host:1935/live/cam   → "live/cam"    (live = RTMP app name)
+srt://host:9000?r=live/cam  → "live/cam"
+```
+
+**建议**：推流用单段 key（`demo`、`cctv-01`、`room1`），避免双挂载前缀。
 
 ---
 
-## 4. 多实例横向扩展（A 节点推流 → B 节点拉流）
+## 4. 推拉流工作流
 
-QuickMedia 内置零外部依赖的 **Peer Mesh**，只需配置 `-node-id` 与 `-cluster-peers` 即可组网：
+### 4.1 推流注册时序
 
-```bash
-# 节点 A（推流源站）
-./quickmedia -node-id node-a -http :8080 -rtsp :8554 -rtmp :1935 -srt :9000 -cluster-peers 127.0.0.1:8081
+```mermaid
+sequenceDiagram
+    participant FFmpeg
+    participant RTSP as RTSP Server
+    participant MGR as Path Manager
+    participant CODEC as Codec Registry
+    participant BUF as Ring Buffer
 
-# 节点 B（边缘节点）
-./quickmedia -node-id node-b -http :8081 -rtsp :8555 -rtmp :1936 -srt :9001 -cluster-peers 127.0.0.1:8080
+    FFmpeg->>RTSP: OPTIONS / DESCRIBE<br/>(Basic/Digest 认证)
+    RTSP-->>FFmpeg: 200 OK + Track 信息
+    FFmpeg->>RTSP: SETUP track1 + Transport
+    RTSP->>MGR: Create("demo", [track1])
+    MGR->>CODEC: Register H.264/AAC track
+    CODEC-->>MGR: codecID + timescale
+    MGR->>BUF: NewSubscriber() ready
+    BUF-->>MGR: ✅
+    MGR-->>RTSP: Ready
+    RTSP-->>FFmpeg: 200 OK
+    FFmpeg->>RTSP: RECORD + RTP 发送
+    RTSP->>BUF: Write(unit) per NAL / per AU
+    Note over BUF: 零拷贝 Ring Buffer
 ```
 
-向节点 A 推流 `rtsp://127.0.0.1:8554/demo` 后，播放器可直接向节点 B 拉流 `http://127.0.0.1:8081/demo.flv`（或 WS-FLV）。节点 B 会自动发现源站 A、发起单路合并回源（Singleflight）并在本地扇出。
+### 4.2 HTTP 拉流分片惰性启动
+
+```mermaid
+sequenceDiagram
+    participant Player
+    participant HTTP as HTTP Handler
+    participant SEG as Segmenter (lazy)
+    participant MGR as Path Manager
+    participant BUF as Ring Buffer
+
+    Player->>HTTP: GET /dash/demo/chunk-1.m4s
+    HTTP->>SEG: Start / 等待分片就绪
+    SEG->>MGR: Subscribe("demo")
+    MGR->>BUF: Subscribe()
+    BUF-->>MGR: 流数据到达后 ready
+    loop 每个分片边界
+        BUF->>SEG: Flush → mux CMAF
+    end
+    SEG->>HTTP: segment.data (bytes)
+    HTTP-->>Player: 200 OK + 分片
+
+    Note over SEG,BUF: Segmenter 是惰性的 —— 第一个 HTTP 拉流者到来才启动<br/>Idle 超时后自动释放
+```
 
 ---
 
-## 5. 可观测、管理控制台与安全访问控制
+## 5. 推流案例（FFmpeg）
 
-### 5.1 内嵌 Web 控制台与多协议播放 Demo
-- **管理控制台**（`http://<host>:8080/ui/`）：全局可观测大盘、实时吞吐趋势图、活跃流一键预览与复制地址、主动拉流代理管理、集群节点拓扑、安全策略热配置。
-- **多协议同屏播放 Demo**（`http://<host>:8080/demo/`）：支持同屏对比播放 WebRTC (WHEP)、WS-FLV、HTTP-FLV、HLS，自动列出在线流并统计各协议首屏耗时（TTFF）。
+所有示例用 `-re -f lavfi` 伪实时源。生产换 `-i your.mp4` 或物理采集。
 
-### 5.2 Control API 与 Prometheus
-- `GET /api/v1/health`：健康检查与运行时长
-- `GET /api/v1/paths`：当前活跃流与吞吐统计
-- `GET /api/v1/cluster`：集群节点与流目录状态
-- `GET / POST / DELETE /api/v1/pulls`：动态管理常驻主动拉流代理（SRT Caller / UDP MPEG-TS，支持断线自动重连）
-- `GET / PUT /api/v1/security`：查询与热更新安全策略（统一作用于 HTTP-FLV / WS-FLV / HLS / SRT，配置 `-security-file` 可持久化落盘）
-- `GET /api/v1/recordings`：列出所有已录制的标准 MP4 文件
-- `GET /vod/<filename>.mp4`：标准 MP4 点播（原生支持 HTTP Range Seek 拖动进度条）
-- `GET /api/v1/snap?path=<name>`：实时抽帧截图（返回 `image/jpeg`）
-- `GET /metrics`：标准 Prometheus 指标（含活跃流、订阅者、吞吐、丢帧、安全拦截、Goroutine 数）
+### 5.1 RTSP
 
-### 5.3 安全策略示例（API 热更新）
 ```bash
-curl -X PUT http://127.0.0.1:8080/api/v1/security \
+# H.264 纯视频
+ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=25 \
+  -c:v libx264 -preset veryfast -bf 0 -g 50 -keyint_min 50 -an \
+  -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/camera01
+
+# H.264 + AAC 音视频
+ffmpeg -re \
+  -f lavfi -i testsrc2=size=1280x720:rate=25 \
+  -f lavfi -i sine=frequency=440:sample_rate=48000 \
+  -c:v libx264 -preset veryfast -bf 0 -g 50 \
+  -c:a aac -b:a 128k -ar 48000 -ac 2 \
+  -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/camera01
+
+# 带 Token
+ffmpeg ... -f rtsp -rtsp_transport tcp "rtsp://token:secret123@host:8554/camera01"
+```
+
+### 5.2 RTMP
+
+```bash
+ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=25 \
+  -c:v libx264 -preset veryfast -bf 0 -g 50 -an \
+  -f flv rtmp://127.0.0.1:1935/live/room01
+```
+
+### 5.3 SRT (Caller → Listener)
+
+```bash
+ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=25 \
+  -c:v libx264 -preset veryfast -bf 0 -g 50 \
+  -f mpegts "srt://127.0.0.1:9000?streamid=#!::r=edge01,m=publish"
+```
+
+### 5.4 关键推流参数
+
+| 参数 | 建议 | 原因 |
+|------|------|------|
+| `-bf 0` | **必加** | 无 B 帧 → PTS=DTS，分片不回退 |
+| `-g segdur*fps` | 必加 | 关键帧间隔 ≤ 分片时长 |
+| `-keyint_min same` | 必加 | 防止 GOP 被打破 |
+| `-rtsp_transport tcp` | **必加** | UDP 丢包破碎 AU |
+| `-preset veryfast` | 平衡 | live 优先编码速度 |
+
+---
+
+## 6. 拉流案例（FFmpeg）
+
+```bash
+# HTTP-FLV 低延迟拉
+ffmpeg -hide_banner -loglevel info -i http://127.0.0.1:8080/camera01.flv -t 10 -f null -
+
+# HLS
+ffmpeg -hide_banner -i http://127.0.0.1:8080/live/camera01/index.m3u8 -t 10 -f null -
+
+# DASH
+ffmpeg -hide_banner -i http://127.0.0.1:8080/dash/camera01/manifest.mpd -t 10 -f null -
+
+# HTTP-MPEGTS
+ffmpeg -i http://127.0.0.1:8080/ts/camera01 -f null -
+
+# 带 Token (自动传播到分片)
+ffmpeg -i "http://host:8080/live/camera01/index.m3u8?token=secret123" -f null -
+```
+
+---
+
+## 7. 完整应用场景
+
+每个场景给出**问题描述 + 部署图 + QuickMedia 命令 + FFmpeg 推/拉示例**。内部架构（Ring Buffer、Peer Mesh、Unit 零拷贝）见 `architecture-manual.md`。
+
+### 7.1 局域网 CCTV 转发
+
+> **问题**：多台网络摄像机的 RTSP 源统一进 QuickMedia，自动分发给 VLC、浏览器 HLS、iOS。避免每台客户端直连摄像机造成带宽爆炸。
+
+```mermaid
+flowchart LR
+    CCTV1["Camera 1<br/>rtsp://192.168.1.101"]
+    CCTV2["Camera 2<br/>rtsp://192.168.1.102"]
+    CCTV3["Camera 3<br/>rtsp://192.168.1.103"]
+
+    subgraph QuickMedia Server
+        direction TB
+        RTSP_IN["RTSP :18554"]
+        HTTP_OUT["HTTP :18080"]
+    end
+
+    iOS[iPhone<br/>HLS]
+    Browser[Chrome<br/>HTTP-FLV]
+    VLC[VLC<br/>RTSP]
+
+    CCTV1 --> RTSP_IN
+    CCTV2 --> RTSP_IN
+    CCTV3 --> RTSP_IN
+    RTSP_IN --> HTTP_OUT
+    HTTP_OUT --> iOS
+    HTTP_OUT --> Browser
+    RTSP_IN --> VLC
+```
+
+```bash
+# 启动
+./quickmedia -rtsp :18554 -http :18080 -segdur 2s
+
+# 每台摄像机拉进 QuickMedia (后台)
+ffmpeg -re -rtsp_transport tcp -i rtsp://192.168.1.101:554/stream1 \
+  -c copy -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:18554/cctv01 &
+ffmpeg -re -rtsp_transport tcp -i rtsp://192.168.1.102:554/stream1 \
+  -c copy -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:18554/cctv02 &
+
+# API 批量查看
+curl -s http://127.0.0.1:18080/api/v1/paths | python3 -m json.tool
+
+# 浏览器直接看 CCTV1: http://server:18080/demo/
+# iOS Safari: http://server:18080/live/cctv01/index.m3u8
+```
+
+### 7.2 互联网直播分发（多协议覆盖）
+
+> **问题**：一份推流覆盖 Apple 设备（HLS）、Android/WebMSE（HTTP-FLV）、智能 TV（DASH）、桌面 VLC（RTSP）。
+
+```mermaid
+flowchart TD
+    A[FFmpeg 推流<br/>rtsp://server:18554/show/main] --> QM[(QuickMedia)]
+    QM -->|HLS<br/>/live/show/main| B[iPhone / Safari]
+    QM -->|HTTP-FLV<br/>/show/main.flv| C[Android / Chrome]
+    QM -->|DASH<br/>/dash/show/main| D[智能 TV]
+    QM -->|RTSP<br/>rtsp://| E[VLC / OBS]
+    QM -->|SRT<br/>:9000| F[公网冗余链路]
+
+    style A fill:#ff9966
+    style QM fill:#66b3ff,stroke:#0066cc,stroke-width:2px
+    style B fill:#99cc99
+    style C fill:#99cc99
+    style D fill:#99cc99
+    style E fill:#99cc99
+    style F fill:#99cc99
+```
+
+```bash
+# 启动
+./quickmedia -rtsp :18554 -http :18080 -srt :9000 -segdur 2s
+
+# 推 1080p
+ffmpeg -re -f lavfi -i testsrc2=size=1920x1080:rate=30 \
+  -f lavfi -i sine=frequency=440:sample_rate=48000 \
+  -c:v libx264 -preset veryfast -bf 0 -g 60 -keyint_min 60 -b:v 4M \
+  -c:a aac -b:a 128k \
+  -f rtsp -rtsp_transport tcp rtsp://your-server:18554/show/main
+```
+
+### 7.3 低延迟实时互动（WebRTC WHIP/WHEP）
+
+> **问题**：双端/多端亚秒级互动（视频会议、远程协作）。HTTP-FLV 可作降级拉流。
+
+```mermaid
+sequenceDiagram
+    participant A as 浏览器 A (发布)
+    participant QM as QuickMedia
+    participant B as 浏览器 B (播放)
+
+    A->>QM: POST /whip?path=room1 (SDP Offer)
+    QM->>QM: Create path "room1" + WHIP track
+    QM-->>A: 200 OK + SDP Answer
+    A->>QM: WebRTC DTLS/RTP 媒体
+
+    B->>QM: POST /whep?path=room1 (SDP Offer)
+    QM->>QM: Subscribe "room1" (从 Ring Buffer)
+    QM-->>B: 200 OK + SDP Answer
+    QM->>B: WebRTC DTLS/RTP 媒体
+```
+
+```bash
+# 启动 WebRTC + HTTP-FLV 降级
+./quickmedia -http :18080 -webtoken secret123
+
+# 浏览器端 (JavaScript)
+const whipUrl = "http://server:18080/whip?path=room1&token=secret123";
+const whepUrl = "http://server:18080/whep?path=room1&token=secret123";
+
+# 降级: HTTP-FLV 始终可用
+# http://server:18080/room1.flv
+```
+
+### 7.4 多路并发 + API 管理
+
+> **问题**：批量推流（多路 CCTV / 直播间），用 API 统一管理。
+
+```bash
+# 批量推 10 路 (后台)
+for i in $(seq 1 10); do
+  ffmpeg -re -f lavfi -i "testsrc2=size=640x360:rate=25:rng_seed=$i" \
+    -c:v libx264 -preset veryfast -bf 0 -g 50 -an \
+    -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:18554/batch/cam$i &
+done
+
+# 批量看
+curl -s http://127.0.0.1:18080/api/v1/paths | jq '.paths[] | {Name, UnitsRead, Track: .Tracks[0].Codec}'
+
+# 主动拉流代理 (QuickMedia 自己向远端拉)
+curl -X POST http://127.0.0.1:18080/api/v1/pullproxy/paths \
   -H "Content-Type: application/json" \
-  -d '{
-    "publish_tokens": ["studio-cam-01"],
-    "play_tokens": ["viewer-key-01"],
-    "allow_ips": ["127.0.0.1", "192.168.1.0/24"],
-    "deny_ips": ["192.168.1.99"]
-  }'
+  -d '{"url": "rtsp://10.0.0.99:8554/remote-cam", "name": "external/cam01"}'
+
+# 取消代理
+curl -X DELETE http://127.0.0.1:18080/api/v1/pullproxy/paths/external/cam01
 ```
-开启后，客户端需携带 `?token=viewer-key-01` 或 `Authorization: Bearer viewer-key-01` 才可拉流。
+
+### 7.5 SRT 跨公网稳定传输
+
+> **问题**：公网丢包重传场景，SRT 比 RTMP/RTSP 更可靠拉进 QuickMedia。
+
+```bash
+# 源站 Caller → QuickMedia Listener
+ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=25 \
+  -c:v libx264 -preset veryfast -bf 0 -g 50 \
+  -f mpegts "srt://quickmedia-host:9000?streamid=#!::r=live/edge01,m=publish"
+```
+
+### 7.6 集群横向扩展（Peer Mesh）
+
+> **问题**：多台 QuickMedia 节点，推到任意节点 → 所有节点可拉。内置 Singleflight 级联回源。
+
+```mermaid
+flowchart TB
+    subgraph NodeA["Node A<br/>:18080"]
+        PA[rtsp://A:18554/stream1]
+    end
+    subgraph NodeB["Node B<br/>:18080"]
+        PB[浏览器拉 B 的 stream1]
+    end
+    subgraph NodeC["Node C<br/>:18080"]
+        PC[浏览器拉 C 的 stream1]
+    end
+
+    PA --> NodeA
+    NodeA <-->|Peer Mesh<br/>Sync Path + Singleflight| NodeB
+    NodeA <--> NodeC
+    NodeB --> PB
+    NodeC --> PC
+
+    style PA fill:#ff9966
+    style PB fill:#99cc99
+    style PC fill:#99cc99
+    style NodeA fill:#66b3ff
+    style NodeB fill:#66b3ff
+    style NodeC fill:#66b3ff
+```
+
+```bash
+# 所有节点启动时指定 peer
+./quickmedia -http :18080 -node-id node-a -cluster-peers node-b:18080,node-c:18080
+./quickmedia -http :18080 -node-id node-b -cluster-peers node-a:18080,node-c:18080
+./quickmedia -http :18080 -node-id node-c -cluster-peers node-a:18080,node-b:18080
+```
+
+### 7.7 DVR 录像 + VOD 回放
+
+```bash
+# QuickMedia 带 -recdir
+./quickmedia -recdir /data/recordings
+
+# 启动录像 (API)
+curl -X POST http://127.0.0.1:18080/api/v1/paths/camera01/record/start \
+  -H "Content-Type: application/json" -d '{}'
+
+# 停止录像
+curl -X POST http://127.0.0.1:18080/api/v1/paths/camera01/record/stop
+
+# 录像 MP4 直接回放
+ffmpeg -i http://127.0.0.1:18080/vod/camera01/20261212-103000.mp4 -f null -
+```
 
 ---
 
-## 6. 测试与验证命令
+## 8. 安全策略
+
+### 8.1 三层安全（热更新）
+
+| 层级 | 字段 | 说明 |
+|------|------|------|
+| CIDR 白名单 | `allow_publish`, `allow_subscribe` | 网络入口拦截 |
+| Token 认证 | `publish_tokens`, `subscribe_tokens` | query 或 userinfo 携带 |
+| 路径细粒度 | `paths[].match` (glob) | 覆盖上面两层 |
+
+### 8.2 RTSPS / RTMPS
+
 ```bash
-# 运行架构分层门禁
-bash tools/lint/archgate.sh
+./quickmedia \
+  -rtsp-cert /etc/letsencrypt/live/host/fullchain.pem \
+  -rtsp-key /etc/letsencrypt/live/host/privkey.pem \
+  -rtmp-cert /etc/letsencrypt/live/host/fullchain.pem \
+  -rtmp-key /etc/letsencrypt/live/host/privkey.pem
+```
 
-# 运行全量单元测试与 FFmpeg 端到端集成测试
-go test ./...
+### 8.3 热更新
 
-# 运行 100/500 路零拷贝扇出与 TS 透传性能基准
-go test -run=^$ -bench='BenchmarkFanout|BenchmarkTSPassthrough|BenchmarkCluster' -benchmem ./kernel/path ./adapters/mpegts ./cluster
+修改 `security.json` 后 5s 内生效，无需重启进程。
+
+---
+
+## 9. Web 控制台与 API
+
+### 9.1 控制台
+
+| 路径 | 说明 |
+|------|------|
+| `/demo/` | 多协议同屏（mpegts.js + DASH.js） |
+| `/ui/` | 内嵌管理界面（路径列表、Token 管理） |
+| `/metrics` | Prometheus 指标 |
+
+### 9.2 Control API
+
+```bash
+# 活跃路径
+curl http://127.0.0.1:8080/api/v1/paths
+
+# 拉流代理
+curl -X POST http://127.0.0.1:8080/api/v1/pullproxy/paths \
+  -d '{"url": "rtsp://remote:18554/cam01", "name": "external/cam01"}'
+curl -X DELETE http://127.0.0.1:8080/api/v1/pullproxy/paths/external/cam01
+
+# 录像控制
+curl -X POST http://127.0.0.1:8080/api/v1/paths/cam01/record/start -d '{}'
+curl -X POST http://127.0.0.1:8080/api/v1/paths/cam01/record/stop -d '{}'
 ```
 
 ---
 
-## 7. 容器化与生态联合部署
+## 10. 性能与部署
 
-### 7.1 Docker Compose 一键启动双节点集群 + Prometheus
-```bash
-docker compose up -d --build
-# Node A 控制台: http://127.0.0.1:8080/ui/
-# Node B 控制台: http://127.0.0.1:8081/ui/
-# Prometheus:    http://127.0.0.1:9090/
+### 10.1 资源参考
+
+| 场景 | CPU @ 4C | RAM | 带宽 |
+|------|----------|-----|------|
+| 1 路 720p 推 + 10 FLV 拉 | ~5% | ~50MB | 码率 × 10 |
+| 1 路 1080p 推 + 50 HLS 拉 | ~8% | ~120MB | 码率 × 50 |
+| 10 路 720p 推 + 每路 3 拉 | ~15% @ 8C | ~300MB | 码率 × 30 |
+
+> QuickMedia 不做转码。CPU 花在 RTSP 拆包 / RTP 重组 / CMAF 封装，与并发数线性。
+
+### 10.2 `-segdur` 与首帧延迟
+
+| segdur | 首帧到可拉 | 适用 |
+|--------|-----------|------|
+| 1s | ~1-2s | 直播、低延迟 |
+| 2s | ~2-3s | 默认 |
+| 4s | ~4-5s | 省内存 |
+| `-llhls` | <1s | Low-Latency HLS (CMAF) |
+
+### 10.3 Nginx 反代
+
+```nginx
+server {
+  listen 80;
+  server_name live.example.com;
+
+  location ~ ^/(live|dash)/ {
+    proxy_pass http://127.0.0.1:18080;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_read_timeout 3600s;
+  }
+  location ~ \.flv$ {
+    proxy_pass http://127.0.0.1:18080;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+  }
+  location ~ ^/(whip|whep)/ {
+    proxy_pass http://127.0.0.1:18080;
+  }
+}
 ```
 
-### 7.2 使用 JSON 配置文件启动
-```bash
-cp config.example.json quickmedia.json
-./quickmedia -config quickmedia.json
+### 10.4 systemd
+
+```ini
+[Unit]
+Description=QuickMedia
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/opt/quickmedia/quickmedia \
+  -config /etc/quickmedia/config.json \
+  -security-file /etc/quickmedia/security.json
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
 ```
 
-### 7.3 三项目生态联合编排（QuickMedia + QuickRelay + QuickMeet）
 ```bash
-docker compose -f deploy/docker-compose.ecosystem.yml up -d --build
+systemctl daemon-reload && systemctl enable --now quickmedia
 ```
 
 ---
 
-## 8. 典型应用场景与实战配置
+## 11. 常见问题
 
-### 场景 1：广电弱网跨公网回传 → 浏览器超低延迟观看
-- **适用业务**：户外赛事直播、新闻现场连线、无人机/移动编码器跨公网推流，观众端要求浏览器毫秒级首屏。
-- **推荐链路**：编码器/FFmpeg (**SRT**，ARQ 抗丢包) → QuickMedia → 浏览器 (**WebRTC WHEP** / **WS-FLV** / **LL-HLS**)。
-- **实战命令**：
-```bash
-# 1. 启动服务（开启 SRT 120ms 抗丢包缓冲 + LL-HLS 兜底）
-./quickmedia -srt :9000 -srt-latency 120ms -http :8080 -llhls
+| # | 问题 | 排查 |
+|---|------|------|
+| 1 | 推流成功但 HTTP 拉不到 | ① `/api/v1/paths` 的 `Name` 与 HTTP 路径是否匹配 ② `-g`/`-keyint_min` 是否设了 ③ HLS/DASH 分片首次需等 `segdur` 秒 |
+| 2 | DASH "negative fragment number" | 旧版 SegmentTimeline 问题，新版已用真实分片数据构建，更新即可 |
+| 3 | HTTP-FLV 很快断 | Nginx 反代需 `proxy_buffering off` |
+| 4 | "au length mismatch" | 用 `-rtsp_transport tcp`（UDP 丢包破碎 AU） |
+| 5 | Token 如何传 + 分片安全 | 主 playlist 带 `?token=xxx`，QuickMedia 自动追加到所有 `.ts`/`.m4s` 分片 |
+| 6 | 浏览器播放 | Safari 原生 HLS；Chrome/Edge 用 hls.js / dash.js / mpegts.js；`/demo/` 已集成 |
+| 7 | H.265 / HEVC | container 层有 RFC 7798 RTP，MSE 封装未完整；WebRTC HEVC 需浏览器支持 |
+| 8 | 多协议拉同一流 | 只推一份，QuickMedia 扇出，零额外开销 |
+| 9 | API /paths 很慢 | 集群节点多了可关 cluster，或用 `/metrics` 排查 |
+| 10 | 进程被 OOM 杀 | 加 `-segcount 4`（默认）、`-hlsdir` 把分片落盘、设 `-retain 5s` |
 
-# 2. 现场编码器/FFmpeg 通过 SRT 推流
-ffmpeg -re -i live.mp4 -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \
-  -f mpegts "srt://<server>:9000?streamid=publish:live/event1&latency=120000"
+---
 
-# 3. 浏览器打开四协议同屏 Demo 直接观看并对比延迟
-# http://<server>:8080/demo/  （选择 live/event1）
-```
-
-### 场景 2：多节点横向扩展（A 节点推流，B/C 节点万人并发拉流）
-- **适用业务**：单机带宽达到上限，需要将推流源站与边缘分发节点分离，实现水平扩容。
-- **推荐链路**：推流端 → **Node A (Origin)** → 无损二进制 `Unit` 级联回源（Singleflight 合并） → **Node B / C (Edge)** → 观众。
-- **实战命令**：
-```bash
-# 源站 Node A
-./quickmedia -node-id node-a -http :8080 -rtsp :8554 -srt :9000 -cluster-peers 10.0.0.2:8080
-
-# 边缘 Node B（观众连 Node B 拉流自动回源 Node A，无观众 15s 后自动释放回源带宽）
-./quickmedia -node-id node-b -http :8080 -rtsp :8554 -srt :9000 -cluster-peers 10.0.0.1:8080
-```
-
-### 场景 3：直播同步录像 + 浏览器点播拖动回看 + 实时封面截图
-- **适用业务**：在线教育、会议归档、慢直播回放与列表页实时缩略图封面。
-- **推荐链路**：实时推流 → `-recdir` 标准 faststart MP4 录像 → `GET /vod/<file>.mp4`（Range Seek）+ `GET /api/v1/snap?path=<name>`。
-- **实战命令**：
-```bash
-# 启动并指定录像目录
-./quickmedia -recdir ./recordings
-
-# 获取实时 JPEG 封面截图
-curl -o cover.jpg "http://127.0.0.1:8080/api/v1/snap?path=live/cam1"
-
-# 查询录像列表并在浏览器直接拖动点播
-curl http://127.0.0.1:8080/api/v1/recordings
-# 点播地址: http://127.0.0.1:8080/vod/rec1.mp4
-```
-
-### 场景 4：广电内网/专线多路 MPEG-TS 零 CPU 分发
-- **适用业务**：广电播控中心、内网大屏监控墙、多路高频码流（含 H.265/4K）转发。
-- **推荐链路**：UDP/组播 MPEG-TS 接入 → `PassthroughHub` 零解封装透传（`0 B/op`）→ **HTTP-TS / WS-TS** (`/ts/<path>.ts`) 或 UDP 组播输出。
-- **实战命令**：
-```bash
-# 通过 API 动态添加常驻主动拉流源（支持断线自动重连）
-curl -X POST http://127.0.0.1:8080/api/v1/pulls \
-  -H "Content-Type: application/json" \
-  -d '{"path":"live/tv1","source":"udp://0.0.0.0:5000"}'
-
-# 下游通过 HTTP-TS 或 WS-TS 拉流
-# http://127.0.0.1:8080/ts/live/tv1.ts
-# ws://127.0.0.1:8080/ts/live/tv1.ts
-```
-
-### 场景 5：公网防盗链与精细化访问控制
-- **适用业务**：付费直播、私有内网监控、防止未授权推流或恶意盗链拉流。
-- **推荐配置**：启用 `-security-file ./security.json` 持久化安全策略，在 `/ui/` 控制台或通过 `PUT /api/v1/security` 实时热更新 IP/CIDR 黑白名单与推拉流 Token（同时拦截 HTTP 出口与 SRT 入口），无需重启服务。
-
-### 场景 6：多人互动会议转大规模直播（生态联动）
-- **适用业务**：企业全员大会、在线峰会（台上多人低延迟互动，台下万人观看）。
-- **推荐链路**：**QuickRelay**（公网 STUN/TURN 穿透）+ **QuickMeet**（台上多人 WebRTC SFU 互动）→ 通过 WHIP/RTSP 推入 **QuickMedia** → 向台下观众分发 **WS-FLV / LL-HLS / DASH / WHEP**。
+*完整架构（L0-L5 分层、Ring Buffer 零拷贝、Segmenter 生命周期、Peer Mesh Singleflight 级联）见 `docs/architecture-manual.md`。二进制入口 `cmd/quickmedia/main.go`。*

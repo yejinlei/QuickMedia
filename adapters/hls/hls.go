@@ -159,18 +159,11 @@ func NewServer(m *path.Manager, opts Options) *Server {
 // terminator, which is the same constraint the kernel places on L1.
 func (s *Server) Handler() http.Handler { return s }
 
-// Sub returns the handler to mount at path, stripping path from every URL
-// before the request reaches the muxer. The path has to go: the muxer keys its
-// routes by path name, so the mount prefix would otherwise be read as the name
-// of the stream, and one server could only ever serve one HLS path.
-//
-// An empty path means the HLS root is the HTTP root, so only the leading slash
-// is normalized. A path that does not end in a slash is refused rather than
-// corrected: the mount is "/live/" and the stream name is "live", and
-// normalizing the two together would make "/live" and "/live/" behave
-// differently depending on how the caller typed the flag, which is the sort of
-// thing that survives into production as a stream a player can see but never
-// open.
+// Sub returns the handler to mount at path. The mount prefix is kept in the
+// URL and ServeHTTP strips it itself so it can still see the full multi-level
+// manager path. Stripping here used to leave pathOf with only the first
+// segment — and a manager key of "live/stream1" is invisible to a lookup of
+// "stream1".
 func (s *Server) Sub(path string) (http.Handler, error) {
 	if path == "" {
 		path = "/"
@@ -242,7 +235,19 @@ func (s *Server) Close() {
 // for a player to pull a stream: the muxer is built from a subscription, and
 // the subscription is claimed here. A path that does not exist fails fast
 // rather than blocking, which is what a 404 on a bad URL should look like.
+//
+// Token propagation is handled here, not in gohlslib: the muxer emits plain
+// filenames ("segment001.ts") inside each playlist, and those filenames have
+// no idea what query string the player used to fetch the playlist itself.
+// Passing the playlist through a small buffer lets us append the request's
+// token to every URI line; segment requests go straight through because the
+// segment itself carries no embedded URLs.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// pathOf works directly on the full URL. Unlike DASH, where "/dash/" is a
+	// protocol-only prefix and must be stripped before the stream part is
+	// visible, HLS's mountPrefix ("/live/") is part of the manager path key
+	// ("live/stream1"). Stripping it would reduce "live/stream1" to "stream1"
+	// and make every multi-level lookup fail.
 	name, err := pathOf(r.URL.Path)
 	if err != nil {
 		http.Error(w, "bad path", http.StatusBadRequest)
@@ -254,15 +259,86 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The muxer routes by filename alone, so the path segment has to be removed
-	// before it reaches the handler. Without this a request to /live/index.m3u8
-	// resolves to "index.m3u8" inside the muxer's path table, which also keys
-	// off the basename, and the request silently hits a different muxer.
+	// before it reaches the handler. "/live/stream1/index.m3u8" → "/index.m3u8".
 	r2 := *r
 	r2.URL.Path = strings.TrimPrefix(r.URL.Path, "/"+name)
 	if r2.URL.Path == "" {
 		r2.URL.Path = "/"
 	}
+
+	// When the request carries a query (typically a token), the playlist
+	// response is buffered and the query is appended to every URI it names so
+	// a player that authenticated for the playlist can open the segments
+	// without a second login prompt.
+	if isPlaylist(r2.URL.Path) && r.URL.RawQuery != "" {
+		bw := &bufWriter{ResponseWriter: w}
+		e.muxer.Handle(bw, &r2)
+		if bw.code != 0 {
+			w.WriteHeader(bw.code)
+		}
+		_, _ = w.Write(propagatePlaylistQuery(bw.buf, r.URL.RawQuery))
+		return
+	}
 	e.muxer.Handle(w, &r2)
+}
+
+// isPlaylist reports whether p names a playlist file rather than a segment.
+// The check is the suffix because gohlslib's routing is purely by filename, so
+// playlist detection has to be.
+func isPlaylist(p string) bool {
+	return strings.HasSuffix(strings.ToLower(p), ".m3u8")
+}
+
+// bufWriter is a minimal ResponseWriter that captures the status code and body
+// written by gohlslib so ServeHTTP can post-process them before sending to the
+// real client. It does not proxy Flush, CloseNotify, Push, or Hijack because
+// gohlslib's Handle writes the entire playlist in one shot and returns.
+type bufWriter struct {
+	http.ResponseWriter
+	code int
+	buf  []byte
+}
+
+func (b *bufWriter) WriteHeader(code int) { b.code = code }
+func (b *bufWriter) Write(p []byte) (int, error) {
+	b.buf = append(b.buf, p...)
+	return len(p), nil
+}
+
+// propagatePlaylistQuery appends q to every URI named in a playlist body.
+//
+// HLS playlists name URIs one per line, with lines starting in '#' being
+// directives or comments and everything else being a URI. A URI that already
+// carries a query (contains '?') is joined with '&'; one without gets '?'.
+// Lines that contain only whitespace are left alone.
+//
+// gohlslib emits relative filenames, so every URI starts with the playlist's
+// own base URL. Absolute URLs, data URIs, and quoted strings inside tags are
+// not touched because they never appear in the filenames the muxer writes.
+func propagatePlaylistQuery(body []byte, q string) []byte {
+	if len(body) == 0 || q == "" {
+		return body
+	}
+	lines := strings.Split(string(body), "\n")
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		trimmed := strings.TrimRight(line, "\r")
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			out[i] = line
+			continue
+		}
+		out[i] = line + uriSuffix(trimmed, q)
+	}
+	return []byte(strings.Join(out, "\n"))
+}
+
+// uriSuffix returns the string that must be appended to uri to attach query q.
+// A URI that already contains '?' gets '&'; one without gets '?'.
+func uriSuffix(uri, q string) string {
+	if strings.Contains(uri, "?") {
+		return "&" + q
+	}
+	return "?" + q
 }
 
 // --- registry.Adapter ------------------------------------------------------
@@ -487,17 +563,31 @@ func (s *Server) newMuxer(vt, at *gohlslib.Track) *gohlslib.Muxer {
 	}
 }
 
-// pathOf returns the first path segment.
+// pathOf returns the stream path from request URL p.
+//
+// Unlike DASH and HTTP-FLV, an older implementation returned only the first
+// segment of the URL and then expected manager path keys to be single tokens.
+// That does not work in a tree-shaped manager where streams live at
+// "live/stream1", "vod/ch2/hd", etc. This version joins every segment except
+// the last (which is the resource — index.m3u8, segment001.ts, or a bare path
+// that defaults to index.m3u8). So "/live/stream1/index.m3u8" resolves to
+// "live/stream1" and "/a/b/c.ts" resolves to "a/b".
 func pathOf(p string) (string, error) {
 	p = strings.TrimPrefix(p, "/")
 	p = strings.TrimSuffix(p, "/")
-	if i := strings.IndexByte(p, '/'); i >= 0 {
-		p = p[:i]
-	}
 	if p == "" {
 		return "", errors.New("hls: empty path")
 	}
-	return p, nil
+	parts := strings.Split(p, "/")
+	if len(parts) == 1 {
+		// Single-segment URL — no path portion to strip. The manager key really
+		// is that one segment. "/" and "" both fail the TrimSuffix above.
+		if parts[0] == "" {
+			return "", errors.New("hls: empty path")
+		}
+		return parts[0], nil
+	}
+	return strings.Join(parts[:len(parts)-1], "/"), nil
 }
 
 // ensureFeedFromPath claims a subscription directly and starts the feed.

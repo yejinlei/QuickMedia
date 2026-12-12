@@ -5,9 +5,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,10 +52,37 @@ type SecurityManager struct {
 }
 
 // NewSecurityManager creates a SecurityManager with an initial policy.
+// Programmatic policies are assumed to have been validated at their boundary.
 func NewSecurityManager(initial SecurityPolicy) *SecurityManager {
 	sm := &SecurityManager{}
-	sm.Update(initial)
+	_ = sm.Update(initial)
 	return sm
+}
+
+// Validate checks every IP/CIDR rule. Silently dropping a typo such as
+// 10.0.0.0/33 would turn an intended deny/allow rule into a different policy.
+func (p SecurityPolicy) Validate() error {
+	for field, items := range map[string][]string{
+		"allow_ips": p.AllowIPs,
+		"deny_ips":  p.DenyIPs,
+	} {
+		for _, raw := range items {
+			s := strings.TrimSpace(raw)
+			if s == "" {
+				continue
+			}
+			if strings.Contains(s, "/") {
+				if _, _, err := net.ParseCIDR(s); err != nil {
+					return fmt.Errorf("%s: invalid CIDR %q: %w", field, raw, err)
+				}
+				continue
+			}
+			if net.ParseIP(s) == nil {
+				return fmt.Errorf("%s: invalid IP %q", field, raw)
+			}
+		}
+	}
+	return nil
 }
 
 // SetPersistFile binds a JSON file path so policy updates survive restarts.
@@ -74,14 +103,20 @@ func (sm *SecurityManager) SetPersistFile(path string) error {
 	}
 	var p SecurityPolicy
 	if err := json.Unmarshal(b, &p); err != nil {
-		return err
+		return fmt.Errorf("parse security file %s: %w", path, err)
 	}
-	sm.Update(p)
-	return nil
+	if err := p.Validate(); err != nil {
+		return fmt.Errorf("validate security file %s: %w", path, err)
+	}
+	return sm.Update(p)
 }
 
 // Update replaces the active security policy atomically and persists it if configured.
-func (sm *SecurityManager) Update(p SecurityPolicy) {
+// Validation or persistence failure leaves the previous policy active.
+func (sm *SecurityManager) Update(p SecurityPolicy) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
 	pubSet := make(map[string]struct{}, len(p.PublishTokens))
 	for _, t := range p.PublishTokens {
 		if t = strings.TrimSpace(t); t != "" {
@@ -97,20 +132,49 @@ func (sm *SecurityManager) Update(p SecurityPolicy) {
 	allow := parseCIDRs(p.AllowIPs)
 	deny := parseCIDRs(p.DenyIPs)
 
+	sm.mu.RLock()
+	fp := sm.filePath
+	sm.mu.RUnlock()
+	if fp != "" {
+		b, err := json.MarshalIndent(p, "", "  ")
+		if err != nil {
+			return fmt.Errorf("encode security policy: %w", err)
+		}
+		dir := filepath.Dir(fp)
+		tmp, err := os.CreateTemp(dir, ".security-*.tmp")
+		if err != nil {
+			return fmt.Errorf("create security policy temp file: %w", err)
+		}
+		tmpName := tmp.Name()
+		defer os.Remove(tmpName)
+		if err := tmp.Chmod(0o600); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("chmod security policy: %w", err)
+		}
+		if _, err := tmp.Write(b); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("write security policy: %w", err)
+		}
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("sync security policy: %w", err)
+		}
+		if err := tmp.Close(); err != nil {
+			return fmt.Errorf("close security policy: %w", err)
+		}
+		if err := os.Rename(tmpName, fp); err != nil {
+			return fmt.Errorf("replace security policy %s: %w", fp, err)
+		}
+	}
+
 	sm.mu.Lock()
 	sm.policy = p
 	sm.pubSet = pubSet
 	sm.playSet = playSet
 	sm.allow = allow
 	sm.deny = deny
-	fp := sm.filePath
 	sm.mu.Unlock()
-
-	if fp != "" {
-		if b, err := json.MarshalIndent(p, "", "  "); err == nil {
-			_ = os.WriteFile(fp, b, 0o600)
-		}
-	}
+	return nil
 }
 
 // Policy returns a copy of the current policy.
@@ -158,6 +222,23 @@ func (sm *SecurityManager) CheckIP(remoteAddr string) bool {
 	return false
 }
 
+// AllowedTokens returns a copy of the currently valid publish or play tokens.
+// RTSP uses these candidates to verify standard Basic/Digest credentials; the
+// policy is checked again through CheckPublish/CheckPlay after verification.
+func (sm *SecurityManager) AllowedTokens(publish bool) []string {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	set := sm.playSet
+	if publish {
+		set = sm.pubSet
+	}
+	tokens := make([]string, 0, len(set))
+	for token := range set {
+		tokens = append(tokens, token)
+	}
+	return tokens
+}
+
 // CheckPublish validates both IP ACL and publish token.
 func (sm *SecurityManager) CheckPublish(remoteAddr, token string) bool {
 	if !sm.CheckIP(remoteAddr) {
@@ -192,6 +273,19 @@ func (sm *SecurityManager) CheckPlay(remoteAddr, token string) bool {
 	}
 	sm.playDenied.Add(1)
 	return false
+}
+
+// IPMiddleware applies only the IP/CIDR policy to management endpoints. It is
+// deliberately separate from media tokens: paths/metrics/pull/cluster APIs do
+// not become playable streams, but they must not bypass deny_ips/allow_ips.
+func (sm *SecurityManager) IPMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !sm.CheckIP(r.RemoteAddr) {
+			http.Error(w, "forbidden: address denied by security policy", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Middleware wraps an HTTP media handler with IP ACL and publish/play token checks.
@@ -273,7 +367,10 @@ func (sm *SecurityManager) handleSecurityAPI(w http.ResponseWriter, r *http.Requ
 			http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		sm.Update(p)
+		if err := sm.Update(p); err != nil {
+			http.Error(w, "security policy rejected: "+err.Error(), http.StatusBadRequest)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"status": "updated",
 			"policy": sm.Policy(),

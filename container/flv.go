@@ -27,6 +27,13 @@ const flvTagVideo byte = 0x09
 // flvTagAudio is the tag type for audio.
 const flvTagAudio byte = 0x08
 
+// flvAudioAACHeader is the first byte of an AAC audio tag:
+// sound_format=10 (AAC), sound_rate=3 (44 kHz), sound_size=1 (16-bit),
+// sound_type=1 (stereo). The rate/size/type bits are informational for AAC but
+// FFmpeg uses them to initialize the stream before parsing AudioSpecificConfig;
+// 0xA1 announces 5.5 kHz / 8-bit and produces hundreds of decode errors.
+const flvAudioAACHeader byte = 0xAF
+
 // flvVideoAVC is the video codec id for H.264/AVC. It is 7: codec id 1 is
 // MP3, so writing it emits a stream every real player treats as audio.
 const flvVideoAVC byte = 0x07
@@ -158,16 +165,17 @@ func (w *FLVWriter) videoTagPacket(u *stream.Unit, pkt byte) registry.Frame {
 // audioTag builds one audio tag body.
 //
 // Byte 0 is the FLV audio header: sound_format(4) | sound_rate(2) |
-// sound_size(1) | sound_type(1). AAC is sound_format 10 (0xA0); the remaining
-// bits are conventionally 0001, which is what ffmpeg and Adobe's FLV spec
-// writer emit. Byte 1 is the AAC spec version: 0x01 = LC.
+// sound_size(1) | sound_type(1). AAC is sound_format 10 (0xA0); for AAC the
+// lower nibble is conventionally 0xF (44 kHz / 16-bit / stereo), matching
+// FFmpeg and OBS. Byte 1 is the AAC packet type: 0x00 sequence header,
+// 0x01 raw access unit.
 //
 // A wrong value here is a hard failure rather than a degraded stream: the
 // decoder cannot infer the format from the payload, so it rejects the track
 // outright.
 func (w *FLVWriter) audioTag(u *stream.Unit) registry.Frame {
 	body := make([]byte, 0, 2+len(u.Payload))
-	body = append(body, 0xA1, 0x01)
+	body = append(body, flvAudioAACHeader, 0x01)
 	body = append(body, u.Payload...)
 	return registry.Frame{Data: body, Key: true, PTS: u.PTS, DTS: u.DTS}
 }
@@ -214,12 +222,12 @@ func AVCSetupTag(sps, pps []byte) registry.Frame {
 
 // AACSequenceTag builds the AAC sequence start for FLV.
 //
-// It is byte-identical to an audio tag minus the access unit: 0xA1 0x01
+// It is byte-identical to an audio tag minus the access unit: 0xAF 0x00
 // followed by the AudioSpecificConfig. Emitting it as a plain frame rather than
 // a separate type keeps the FLV writer's output on one code path.
 func AACSequenceTag(asiof []byte) registry.Frame {
 	body := make([]byte, 0, 2+len(asiof))
-	body = append(body, 0xA1, 0x01)
+	body = append(body, flvAudioAACHeader, 0x00)
 	body = append(body, asiof...)
 	return registry.Frame{Data: body, Key: true, Config: true}
 }
@@ -432,7 +440,7 @@ func ParseAudioTagBody(tagBody []byte) ([]byte, bool) {
 // high nibble is 0x1 or 0x4 (frame_type in bits 5..6), which never overlaps
 // the audio sound_format range, so the high nibble is a clean discriminator.
 // Putting the video rule first misclassifies every real AAC stream, whose first
-// byte is 0xA1 and whose low nibble is coincidentally the AVC codec id.
+// byte has high nibble 0xA and whose low nibble is coincidentally the AVC codec id.
 func ParseTagType(tagBody []byte) byte {
 	if len(tagBody) == 0 {
 		return 0

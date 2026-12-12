@@ -322,14 +322,14 @@ func TestHTTPFLVEndToEnd(t *testing.T) {
 	}
 
 	// --- audio config and frame --------------------------------------------
-	// The config tag is 0xA1 0x01 plus the AudioSpecificConfig, and a player
+	// The config tag is 0xAF 0x00 plus the AudioSpecificConfig, and a player
 	// takes its decoder setup from those bytes: wrong sample rate means audio
 	// at the wrong pitch rather than a failure the server can log.
 	if acfg.body == nil {
 		t.Fatal("no AAC sequence tag was sent")
 	}
-	if len(acfg.body) < 2 || acfg.body[0] != 0xA1 || acfg.body[1] != 0x01 {
-		t.Fatalf("aac config tag head = %x, want 0xA1 0x01", acfg.body[:min(2, len(acfg.body))])
+	if len(acfg.body) < 2 || acfg.body[0] != 0xAF || acfg.body[1] != 0x00 {
+		t.Fatalf("aac config tag head = %x, want 0xAF 0x00", acfg.body[:min(2, len(acfg.body))])
 	}
 	asiof, ok := container.ParseAudioTagBody(acfg.body)
 	if !ok {

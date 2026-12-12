@@ -170,7 +170,7 @@ func TestFLVAACSequenceTag(t *testing.T) {
 	if !f.Config {
 		t.Fatal("sequence tag must carry Config")
 	}
-	want := []byte{0xA1, 0x01, 0x11, 0x90}
+	want := []byte{0xAF, 0x00, 0x11, 0x90}
 	if !bytes.Equal(f.Data, want) {
 		t.Fatalf("sequence tag = % x, want % x", f.Data, want)
 	}
@@ -183,9 +183,10 @@ func TestFLVAACSequenceTag(t *testing.T) {
 
 // TestFLVAudioTagHeader pins the AAC tag header bytes.
 //
-// Byte 0 encodes sound_format 10 in its high nibble. Any other value makes the
-// decoder interpret the AAC access unit as a different codec entirely, which is
-// a hard failure: ffmpeg wrote 0xA1 for this stream, and so does Adobe's spec.
+// Byte 0 encodes sound_format 10 in its high nibble. The lower nibble must be
+// 0xF for the conventional 44 kHz/16-bit/stereo layout; 0xA1 makes FFmpeg treat
+// AAC as 5.5 kHz/8-bit before the ASC is parsed. Byte 1 is the AAC packet type:
+// 0 for the AudioSpecificConfig sequence header, 1 for raw access units.
 func TestFLVAudioTagHeader(t *testing.T) {
 	w := NewFLVWriterAt(time.Time{})
 	u := &stream.Unit{Kind: stream.KindAudio, Payload: []byte{0x21, 0x6f, 0x84}}
@@ -200,8 +201,8 @@ func TestFLVAudioTagHeader(t *testing.T) {
 		t.Fatalf("got %d frames, want 1", len(frames))
 	}
 	body := frames[0].Data
-	if body[0] != 0xA1 || body[1] != 0x01 {
-		t.Fatalf("audio header = %02x %02x, want a1 01", body[0], body[1])
+	if body[0] != 0xAF || body[1] != 0x01 {
+		t.Fatalf("audio header = %02x %02x, want af 01", body[0], body[1])
 	}
 	if ParseTagType(body) != flvTagAudio {
 		t.Fatalf("ParseTagType = 0x%02x, want audio", ParseTagType(body))

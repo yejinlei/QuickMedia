@@ -411,11 +411,27 @@ func (p *Path) Stats() PathStats {
 		st.UnitsRead = p.w.UnitsWritten()
 		st.BytesRead = p.w.BytesWritten()
 		st.UnitsDropped = uint64(p.w.Dropped())
-		st.Tracks = p.w.Tracks()
+		st.Tracks = cloneTracksWithParams(p.w.Tracks())
 	}
 	p.mu.Unlock()
 	st.Subscribers = p.Subscribers()
 	return st
+}
+
+// cloneTracksWithParams snapshots tracks and their mutable codec parameter
+// maps so API serialization never races with late WHIP SPS/PPS discovery.
+func cloneTracksWithParams(in []*stream.Track) []*stream.Track {
+	out := make([]*stream.Track, len(in))
+	for i, t := range in {
+		if t == nil {
+			continue
+		}
+		out[i] = &stream.Track{
+			ID: t.ID, Codec: t.Codec, Kind: t.Kind,
+			Params: t.ParamMap(), Bandwidth: t.Bandwidth, Timescale: t.Timescale,
+		}
+	}
+	return out
 }
 
 // Subscribe claims a subscription on this path, refusing when there is no

@@ -30,20 +30,24 @@ package rtsp
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	gortsplib "github.com/bluenviron/gortsplib/v5"
+	"github.com/bluenviron/gortsplib/v5/pkg/auth"
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	gsp "github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/gortsplib/v5/pkg/headers"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/mpeg4audio"
 	"github.com/pion/rtp"
 
@@ -104,7 +108,10 @@ type Server struct {
 	rtspAddr, rtpAddr, rtcpAddr, multicast string
 	// tls is the RTSPS credential set; nil means the control port stays
 	// plaintext RTSP only.
-	tls *tls.Config
+	tls        *tls.Config
+	authFunc   func(publish bool, pathName, remoteAddr, token string) bool
+	authTokens func(publish bool) []string
+	nonce      string
 }
 
 // pubSession is one inbound stream: the client's source, the kernel writer it
@@ -186,6 +193,11 @@ type Options struct {
 	// plaintext-only, which is the default because a self-signed cert is not
 	// the right default for a production listener.
 	TLS *tls.Config
+	// AuthFunc optionally authorizes publish/play before resources are claimed.
+	AuthFunc func(publish bool, pathName, remoteAddr, token string) bool
+	// AuthTokens returns the currently valid tokens for standard RTSP Basic
+	// and Digest authentication. AuthFunc remains the final policy check.
+	AuthTokens func(publish bool) []string
 }
 
 // NewServer builds the listener. It does not bind; Start does.
@@ -205,6 +217,14 @@ func NewServer(m *path.Manager, opts Options) *Server {
 	}
 	s.rtpAddr, s.rtcpAddr, s.multicast = opts.UDPRTPAddress, opts.UDPRTCPAddress, opts.MulticastIPRange
 	s.tls = opts.TLS
+	s.authFunc = opts.AuthFunc
+	s.authTokens = opts.AuthTokens
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err == nil {
+		s.nonce = hex.EncodeToString(nonce)
+	} else {
+		s.nonce = strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
 	return s
 }
 
@@ -307,6 +327,9 @@ func (s *Server) OnSessionClose(ctx *gortsplib.ServerHandlerOnSessionCloseCtx) {
 
 // OnDescribe answers a player's SDP request.
 func (s *Server) OnDescribe(ctx *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
+	if resp := s.authorizeResponse(ctx.Request, ctx.Conn.NetConn().RemoteAddr().String(), ctx.Path, false); resp != nil {
+		return resp, nil, nil
+	}
 	log.Printf("rtsp: DESCRIBE %s", pathNameFrom(ctx.Path))
 	st, err := s.streamFor(pathNameFrom(ctx.Path))
 	if err != nil {
@@ -342,6 +365,9 @@ func (s *Server) OnSetup(ctx *gortsplib.ServerHandlerOnSetupCtx) (*base.Response
 // otherwise pin a path's ring for the process lifetime.
 func (s *Server) OnPlay(ctx *gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
 	name := pathNameFrom(ctx.Path)
+	if resp := s.authorizeResponse(ctx.Request, ctx.Conn.NetConn().RemoteAddr().String(), ctx.Path, false); resp != nil {
+		return resp, nil
+	}
 	log.Printf("rtsp: PLAY %s (state %v)", name, ctx.Session.State())
 	if _, err := s.startPlay(name); err != nil {
 		log.Printf("rtsp: PLAY %s failed: %v", name, err)
@@ -393,6 +419,9 @@ func (s *Server) OnAnnounce(ctx *gortsplib.ServerHandlerOnAnnounceCtx) (*base.Re
 		return &base.Response{StatusCode: base.StatusUnsupportedMediaType}, nil
 	}
 	path := pathNameFrom(ctx.Path)
+	if resp := s.authorizeResponse(ctx.Request, remote, ctx.Path, true); resp != nil {
+		return resp, nil
+	}
 
 	byMedia, err := a.kernelTracks(desc)
 	if err != nil {
@@ -444,7 +473,17 @@ func (ps *pubSession) handlePacket(ss *gortsplib.ServerSession, medi *descriptio
 	if pm == nil {
 		return
 	}
-	u, err := pm.unpacker.Unpack(pkt.Payload, pkt.SequenceNumber, pkt.Timestamp, pkt.Marker)
+	var units []*stream.Unit
+	var err error
+	if batch, ok := pm.unpacker.(registry.RTPBatchUnpacker); ok {
+		units, err = batch.UnpackBatch(pkt.Payload, pkt.SequenceNumber, pkt.Timestamp, pkt.Marker)
+	} else {
+		var u *stream.Unit
+		u, err = pm.unpacker.Unpack(pkt.Payload, pkt.SequenceNumber, pkt.Timestamp, pkt.Marker)
+		if u != nil {
+			units = []*stream.Unit{u}
+		}
+	}
 	if err != nil {
 		ps.badPkt++
 		if ps.badPkt <= 10 || ps.badPkt%500 == 0 {
@@ -454,34 +493,36 @@ func (ps *pubSession) handlePacket(ss *gortsplib.ServerSession, medi *descriptio
 		}
 		return
 	}
-	if u == nil {
-		return
-	}
 
-	u.PTS = ps.instant(pm, ss, medi, pkt)
-	u.DTS = u.PTS
-	u.TrackID = pm.track.ID
-	u.Codec = pm.track.Codec
-	u.Kind = pm.track.Kind
-
-	// No Release here: WriteUnit takes the reference on every return path,
-	// success included. A defer in this hot callback would also pin a buffer for
-	// the whole session rather than until the next packet.
-	if err := ps.w.WriteUnit(u); err != nil {
-		if !errors.Is(err, stream.ErrCanceled) && !errors.Is(err, stream.ErrEOF) {
-			ps.dropped++
-			if ps.dropped <= 5 || ps.dropped%500 == 0 {
-				log.Printf("rtsp: %s DROPPED unit #%d key=%v nals=%v: %v (dropped=%d)",
-					ps.path, ps.units, u.Key, nalTypes(u.Payload), err, ps.dropped)
-			}
-			return
+	for _, u := range units {
+		if u == nil {
+			continue
 		}
-	}
-	if pm.track.Kind == stream.KindVideo {
-		ps.units++
-		log.Printf("rtsp: %s IN %s unit #%d bytes=%d key=%v nals=%v seq=%d ts=%d marker=%v",
-			ps.path, u.Codec, ps.units, len(u.Payload), u.Key, nalTypes(u.Payload),
-			pkt.SequenceNumber, pkt.Timestamp, pkt.Marker)
+		u.PTS = ps.instant(pm, ss, medi, pkt)
+		u.DTS = u.PTS
+		u.TrackID = pm.track.ID
+		u.Codec = pm.track.Codec
+		u.Kind = pm.track.Kind
+
+		// No Release here: WriteUnit takes the reference on every return path,
+		// success included. A defer in this hot callback would also pin a buffer for
+		// the whole session rather than until the next packet.
+		if err := ps.w.WriteUnit(u); err != nil {
+			if !errors.Is(err, stream.ErrCanceled) && !errors.Is(err, stream.ErrEOF) {
+				ps.dropped++
+				if ps.dropped <= 5 || ps.dropped%500 == 0 {
+					log.Printf("rtsp: %s DROPPED unit #%d key=%v nals=%v: %v (dropped=%d)",
+						ps.path, ps.units, u.Key, nalTypes(u.Payload), err, ps.dropped)
+				}
+			}
+			continue
+		}
+		if pm.track.Kind == stream.KindVideo {
+			ps.units++
+			log.Printf("rtsp: %s IN %s unit #%d bytes=%d key=%v nals=%v seq=%d ts=%d marker=%v",
+				ps.path, u.Codec, ps.units, len(u.Payload), u.Key, nalTypes(u.Payload),
+				pkt.SequenceNumber, pkt.Timestamp, pkt.Marker)
+		}
 	}
 }
 
@@ -948,6 +989,9 @@ func (a *Adapter) kernelTracks(desc *description.Session) (map[*description.Medi
 						"numberOfChannels": strconv.Itoa(int(f.Config.ChannelConfig)),
 					},
 				}
+				if cfg, err := f.Config.Marshal(); err == nil {
+					kt.Params["config"] = hex.EncodeToString(cfg)
+				}
 				clockRate = uint32(f.Config.SampleRate)
 			default:
 				return nil, fmt.Errorf("rtsp: unsupported format %T", forma)
@@ -959,6 +1003,18 @@ func (a *Adapter) kernelTracks(desc *description.Session) (map[*description.Medi
 			up, err := pc.NewRTPUnpacker()
 			if err != nil {
 				return nil, err
+			}
+			if cfg, ok := up.(registry.RTPUnpackerConfigurer); ok {
+				params := map[string]string{"sampleRate": strconv.FormatUint(kt.Timescale, 10)}
+				switch f := forma.(type) {
+				case *gsp.MPEG4Audio:
+					params["sizeLength"] = strconv.Itoa(f.SizeLength)
+					params["indexLength"] = strconv.Itoa(f.IndexLength)
+					params["indexDeltaLength"] = strconv.Itoa(f.IndexDeltaLength)
+				}
+				if err := cfg.ConfigureRTP(params); err != nil {
+					return nil, err
+				}
 			}
 			out[medi] = &pubMedia{unpacker: up, track: kt, clockRate: clockRate}
 		}
@@ -1002,7 +1058,9 @@ func sdpFor(tracks []*stream.Track) (*description.Session, error) {
 				// it makes the whole media line unparsable, which is how a
 				// stream with valid audio can fail to play with no error in the
 				// log. 13 covers every AU size the packer can emit.
-				SizeLength: 13,
+				SizeLength:       13,
+				IndexLength:      3,
+				IndexDeltaLength: 3,
 				Config: &mpeg4audio.AudioSpecificConfig{
 					Type:          mpeg4audio.ObjectTypeAACLC,
 					SampleRate:    rate,
@@ -1023,5 +1081,98 @@ func sdpFor(tracks []*stream.Track) (*description.Session, error) {
 // would make /live/stream a name the kernel's validator refuses, and every
 // publisher would get a 406 back for a stream that was fine everywhere else.
 func pathNameFrom(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.Path != "" {
+		return strings.TrimPrefix(u.Path, "/")
+	}
 	return strings.TrimPrefix(raw, "/")
+}
+
+const rtspAuthRealm = "quickmedia"
+
+// authorizeResponse returns nil when the request may proceed. A 401 response
+// carries a real challenge: without it FFmpeg and VLC do not retry with an
+// Authorization header, even when the URL contains userinfo.
+func (s *Server) authorizeResponse(req *base.Request, remoteAddr, rawPath string, publish bool) *base.Response {
+	if s.authFunc == nil {
+		return nil
+	}
+	rawURL := rawPath
+	if req != nil && req.URL != nil {
+		rawURL = req.URL.String()
+	}
+	pathName := pathNameFrom(rawURL)
+	token := tokenFromURL(rawURL)
+	tokens := []string(nil)
+	if s.authTokens != nil {
+		tokens = s.authTokens(publish)
+	}
+
+	// Deployments that only use IP ACLs must not receive an auth challenge for
+	// a missing token. The final callback also rechecks the live policy.
+	if s.authTokens == nil || len(tokens) == 0 || token != "" {
+		if s.authFunc(publish, pathName, remoteAddr, token) {
+			return nil
+		}
+		if s.authTokens == nil || len(tokens) == 0 {
+			return &base.Response{StatusCode: base.StatusForbidden}
+		}
+	}
+
+	if req != nil {
+		var authorization headers.Authorization
+		if err := authorization.Unmarshal(req.Header["Authorization"]); err == nil {
+			if len(tokens) > 0 {
+				for _, candidate := range tokens {
+					if err := auth.Verify(req, authorization.Username, candidate,
+						[]auth.VerifyMethod{auth.VerifyMethodBasic, auth.VerifyMethodDigestMD5},
+						rtspAuthRealm, s.nonce); err == nil &&
+						s.authFunc(publish, pathName, remoteAddr, candidate) {
+						return nil
+					}
+				}
+			} else if authorization.Method == headers.AuthMethodBasic {
+				// Keep compatibility with custom AuthFunc implementations that
+				// validate the credential themselves.
+				candidate := authorization.BasicPass
+				if candidate == "" {
+					candidate = authorization.Username
+				}
+				if s.authFunc(publish, pathName, remoteAddr, candidate) {
+					return nil
+				}
+			}
+		}
+	}
+
+	log.Printf("rtsp: unauthorized publish=%v path=%s remote=%s credential=%v",
+		publish, pathName, remoteAddr, token != "" || req != nil && len(req.Header["Authorization"]) > 0)
+	digestAlgorithm := headers.AuthAlgorithmMD5
+	digest := headers.Authenticate{
+		Method: headers.AuthMethodDigest, Realm: rtspAuthRealm,
+		Nonce: s.nonce, Algorithm: &digestAlgorithm,
+	}
+	basic := headers.Authenticate{Method: headers.AuthMethodBasic, Realm: rtspAuthRealm}
+	return &base.Response{
+		StatusCode: base.StatusUnauthorized,
+		Header: base.Header{"WWW-Authenticate": base.HeaderValue{
+			digest.Marshal()[0], basic.Marshal()[0],
+		}},
+	}
+}
+
+func tokenFromURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	if token := u.Query().Get("token"); token != "" {
+		return token
+	}
+	if u.User != nil {
+		if password, ok := u.User.Password(); ok {
+			return password
+		}
+		return u.User.Username()
+	}
+	return ""
 }

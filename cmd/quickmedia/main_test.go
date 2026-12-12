@@ -162,7 +162,9 @@ func publishOverRTSP(t *testing.T, addr string, sdp *gortsplibdesc.Session,
 	sends := make(map[int]time.Time)
 	var sendMu sync.Mutex
 	done := make(chan struct{})
+	publishErr := make(chan error, 1)
 	go func() {
+		defer close(publishErr)
 		anchor := time.Unix(0, 0).UTC()
 		// Pushing keeps sending for the whole test rather than n frames. Two
 		// things force this: a path drops units it broadcasts to no subscriber,
@@ -193,23 +195,49 @@ func publishOverRTSP(t *testing.T, addr string, sdp *gortsplibdesc.Session,
 			sendMu.Lock()
 			sends[frame] = sent
 			sendMu.Unlock()
-			writeRTP(t, tc, sdp.Medias[0], stream.NewUnit(&stream.Unit{
+			if err := writeRTP(tc, sdp.Medias[0], stream.NewUnit(&stream.Unit{
 				TrackID: 1, Codec: codecH264, Kind: stream.KindVideo,
 				Payload: taggedAU(frame), PTS: pts, DTS: pts, Key: true,
-			}), uint16(frame*2), ts)
-			writeRTP(t, tc, sdp.Medias[1], stream.NewUnit(&stream.Unit{
+			}), uint16(frame*2), ts); err != nil {
+				select {
+				case publishErr <- fmt.Errorf("video frame %d: %w", frame, err):
+				default:
+				}
+				return
+			}
+			if err := writeRTP(tc, sdp.Medias[1], stream.NewUnit(&stream.Unit{
 				TrackID: 2, Codec: codecAAC, Kind: stream.KindAudio,
 				Payload: aau, PTS: pts, DTS: pts,
-			}), uint16(frame*2+1), ts)
+			}), uint16(frame*2+1), ts); err != nil {
+				select {
+				case publishErr <- fmt.Errorf("audio frame %d: %w", frame, err):
+				default:
+				}
+				return
+			}
 			frame++
-			time.Sleep(2 * time.Millisecond)
+			// Match the media clock. Sleeping only 2ms generated hundreds of
+			// frames per second while PTS advanced at 25fps, causing downstream
+			// queues to discard/coalesce frames and making latency measurements
+			// depend on which historical tag happened to be read.
+			time.Sleep(frameStep)
 		}
 	}()
 	// The cleanup is registered after the goroutine is launched on purpose:
 	// registering it first means close(done) races the select that reads it,
 	// because the reader goroutine does not exist yet when the registration
 	// runs.
-	t.Cleanup(func() { close(done) })
+	t.Cleanup(func() {
+		close(done)
+		select {
+		case err, ok := <-publishErr:
+			if ok && err != nil {
+				t.Errorf("RTSP publisher: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("RTSP publisher did not stop within 2s")
+		}
+	})
 	return sends, &sendMu
 }
 
@@ -243,20 +271,19 @@ func auIndex(au []byte) int {
 // writeRTP sends one access unit as RTP packets for one announced media. The
 // payload type comes from the client's own description, which is the value the
 // library routes by.
-func writeRTP(t *testing.T, tc *gortsplib.Client, medi *gortsplibdesc.Media,
-	u *stream.Unit, seq uint16, ts uint32) {
-	t.Helper()
+func writeRTP(tc *gortsplib.Client, medi *gortsplibdesc.Media,
+	u *stream.Unit, seq uint16, ts uint32) error {
 	pc, err := registry.SelectCodec(u.Codec)
 	if err != nil {
-		t.Fatalf("no codec %s: %v", u.Codec, err)
+		return fmt.Errorf("no codec %s: %w", u.Codec, err)
 	}
 	packer, err := pc.NewRTPPacker()
 	if err != nil {
-		t.Fatalf("packer: %v", err)
+		return fmt.Errorf("packer: %w", err)
 	}
 	payloads, _, _ := packer.Pack(u, seq, ts)
 	if len(payloads) == 0 {
-		t.Fatalf("codec %s produced no packets", u.Codec)
+		return fmt.Errorf("codec %s produced no packets", u.Codec)
 	}
 	for j, pl := range payloads {
 		if err := tc.WritePacketRTP(medi, &rtp.Packet{
@@ -267,9 +294,10 @@ func writeRTP(t *testing.T, tc *gortsplib.Client, medi *gortsplibdesc.Media,
 			},
 			Payload: pl,
 		}); err != nil {
-			t.Fatalf("write packet: %v", err)
+			return fmt.Errorf("write packet: %w", err)
 		}
 	}
+	return nil
 }
 
 // rtspSDP is the description the composition tests announce. Both fixtures are
@@ -290,6 +318,7 @@ func rtspSDP() *gortsplibdesc.Session {
 				Type: gortsplibdesc.MediaTypeAudio,
 				Formats: []gsp.Format{&gsp.MPEG4Audio{
 					PayloadTyp: audioPayloadTyp, ProfileLevelID: 1, SizeLength: 13,
+					IndexLength: 3, IndexDeltaLength: 3,
 					Config: &mpeg4audio.AudioSpecificConfig{
 						Type:       mpeg4audio.ObjectTypeAACLC,
 						SampleRate: 44100, ChannelConfig: 2,

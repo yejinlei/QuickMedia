@@ -18,11 +18,15 @@ import (
 
 	"github.com/yejinlei/quickmedia/adapters"
 	"github.com/yejinlei/quickmedia/container"
+	"github.com/yejinlei/quickmedia/container/aac"
 	"github.com/yejinlei/quickmedia/container/h264"
 	"github.com/yejinlei/quickmedia/kernel/path"
 	"github.com/yejinlei/quickmedia/kernel/registry"
 	"github.com/yejinlei/quickmedia/kernel/stream"
 )
+
+// adtsFrameLen is the fixed ADTS header length for a single-frame packet.
+const adtsFrameLen = 7
 
 // Version is this module's version.
 const Version = "0.1.0"
@@ -461,11 +465,46 @@ func mpegCRC32(b []byte) uint32 {
 
 // Muxer multiplexes kernel Units into standard ISO 13818-1 188-byte MPEG-TS
 // packets and batches them into 1316-byte (7-packet) broadcast UDP/SRT chunks.
+//
+// Track presence is discovered on the fly: the PAT/PMT are rebuilt whenever the
+// codec set changes, which lets a pure-video source demux cleanly without an
+// audio PMT entry. H.264 SPS/PPS are carried in-band (Annex-B), so a subscriber
+// that begins mid-stream must see them on the first keyframe; the muxer keeps
+// the last seen parameter sets and prepends them to every H.264 keyframe so a
+// late joiner can decode immediately.
 type Muxer struct {
 	emitChunk  func([]byte) error
 	buf        []byte
 	cc         map[uint16]byte
 	sentTables bool
+	needsPMT   bool
+
+	videoPID uint16
+	audioPID uint16
+	hasVideo bool
+	hasAudio bool
+
+	// lastSPS/lastPPS remember the most recent parameter sets.
+	lastSPS []byte
+	lastPPS []byte
+	// aacSR/aacCh are derived from the first AAC unit's AudioSpecificConfig.
+	aacSR int
+	aacCh uint8
+
+	// lastDTS holds the last emitted PES DTS per PID (90 kHz clock). When a
+	// kernel unit carries PTS/DTS that collides with the previous PES (AAC
+	// units commonly share the same PTS because they're aligned to the video
+	// frame), the next PES is nudged forward by 1 tick so every demuxer sees
+	// a strictly monotonic stream — otherwise FFmpeg and ffmpeg warn "non
+	// monotonically increasing dts".
+	lastDTS map[uint16]uint64
+
+	// needKeyframePPS flips true when InitFromTracks seeded SPS/PPS and the
+	// subscriber hasn't seen a keyframe yet. Without it the first frame a
+	// subscriber reads is almost always an inter-frame (the ring buffer head
+	// lands between keyframes), so WriteUnit skips prepend and demuxers
+	// crash on "non-existing PPS 0 referenced" until the next GOP boundary.
+	needKeyframePPS bool
 }
 
 // NewMuxer creates a standard broadcast MPEG-TS muxer.
@@ -474,12 +513,68 @@ func NewMuxer(emitChunk func([]byte) error) *Muxer {
 		emitChunk: emitChunk,
 		buf:       make([]byte, 0, UDPChunkSize),
 		cc:        make(map[uint16]byte),
+		videoPID:  videoPID,
+		audioPID:  audioPID,
+		lastDTS:   make(map[uint16]uint64),
+	}
+}
+
+// InitFromTracks seeds H.264 SPS/PPS and AAC AudioSpecificConfig from the
+// published track list. Kernel Units carry only slice data — SPS/PPS live in
+// Track.Params (hex-sprop-parameter-sets style). Without this seeding, TS
+// subscribers that attach before any in-band SPS/PPS trip would fail to decode
+// the first IDR they see.
+func (m *Muxer) InitFromTracks(tracks []*stream.Track) {
+	for _, t := range tracks {
+		switch t.Codec {
+		case codecH264, codecH265:
+			if hexSPS := t.Params["sps"]; hexSPS != "" {
+				if b, err := hex.DecodeString(hexSPS); err == nil {
+					m.lastSPS = append([]byte(nil), b...)
+				}
+			}
+			if hexPPS := t.Params["pps"]; hexPPS != "" {
+				if b, err := hex.DecodeString(hexPPS); err == nil {
+					m.lastPPS = append([]byte(nil), b...)
+				}
+			}
+		case codecAAC:
+			if hexASC := t.Params["asc"]; hexASC != "" {
+				if b, err := hex.DecodeString(hexASC); err == nil && len(b) >= 2 {
+					m.readAACConfig(b)
+				}
+			}
+		}
+	}
+	// The subscriber hasn't seen a keyframe yet; the next video unit will
+	// prepend SPS/PPS (even if it's an inter-frame) and PAT/PMT will re-emit.
+	if len(m.lastSPS) > 0 && len(m.lastPPS) > 0 {
+		m.needKeyframePPS = true
+		m.needsPMT = true
 	}
 }
 
 // WriteUnit multiplexes one kernel Unit into standard MPEG-TS packets.
 func (m *Muxer) WriteUnit(u *stream.Unit) error {
-	if !m.sentTables || (u.Codec == codecH264 && u.Key) {
+	switch u.Codec {
+	case codecH264, codecH265:
+		if !m.hasVideo {
+			m.hasVideo = true
+			m.needsPMT = true
+		}
+	case codecAAC:
+		if !m.hasAudio {
+			m.hasAudio = true
+			m.needsPMT = true
+			m.readAACConfig(u.Payload)
+		}
+	default:
+		return nil
+	}
+
+	if m.needsPMT || m.needKeyframePPS || (u.Codec == codecH264 && u.Key) {
+		// PAT is tiny; always re-emit it before the PMT to keep the table set
+		// synchronized across demuxers that subscribe late.
 		if err := m.writePacket(m.buildPAT()); err != nil {
 			return err
 		}
@@ -487,6 +582,7 @@ func (m *Muxer) WriteUnit(u *stream.Unit) error {
 			return err
 		}
 		m.sentTables = true
+		m.needsPMT = false
 	}
 
 	var (
@@ -496,7 +592,7 @@ func (m *Muxer) WriteUnit(u *stream.Unit) error {
 	)
 	switch u.Codec {
 	case codecH264, codecH265:
-		pid = videoPID
+		pid = m.videoPID
 		streamID = 0xE0
 		// Kernel stores H.264/H.265 in AVCC; MPEG-TS requires Annex-B.
 		if ab := container.AnnexB(u.Payload); len(ab) > 0 {
@@ -504,16 +600,96 @@ func (m *Muxer) WriteUnit(u *stream.Unit) error {
 		} else {
 			esData = u.Payload
 		}
+		// Capture SPS/PPS as they drift through. The Annex-B form already
+		// carries its own length-prefixed NALs, so ParseAU below will find
+		// them even without a reload; we still keep the pair for prepending.
+		for _, nal := range container.ParseAU(container.ParseAnnexB(esData)) {
+			if nal.Data == nil {
+				continue
+			}
+			nt := nal.Data[0] & 0x1F
+			switch nt {
+			case 7:
+				m.lastSPS = append([]byte(nil), nal.Data...)
+			case 8:
+				m.lastPPS = append([]byte(nil), nal.Data...)
+			}
+		}
+		// On every H.264 keyframe prepend a fresh SPS/PPS in Annex-B. Late
+		// subscribers don't know the stream started at all — they need to
+		// decode the first keyframe they see. We also prepend on the first
+		// video unit InitFromTracks set needKeyframePPS: the ring buffer head
+		// almost never lands on a keyframe, so without this demuxers would
+		// have to wait up to a full GOP for parameter sets to appear.
+		if (u.Key || m.needKeyframePPS) && len(m.lastSPS) > 0 && len(m.lastPPS) > 0 {
+			prefix := make([]byte, 0, 12+len(m.lastSPS)+len(m.lastPPS)+len(esData))
+			prefix = append(prefix, 0, 0, 0, 1)
+			prefix = append(prefix, m.lastSPS...)
+			prefix = append(prefix, 0, 0, 0, 1)
+			prefix = append(prefix, m.lastPPS...)
+			prefix = append(prefix, esData...)
+			esData = prefix
+			m.needKeyframePPS = false
+		}
 	case codecAAC:
-		pid = audioPID
+		pid = m.audioPID
 		streamID = 0xC0
-		esData = u.Payload
+		if sr, ch := m.aacInfo(); sr > 0 && len(u.Payload) > adtsFrameLen {
+			if hdr := aac.MakeADTSHeader(sr, ch, u.Payload); len(hdr) > 0 {
+				esData = append(hdr, u.Payload...)
+			} else {
+				esData = u.Payload
+			}
+		} else {
+			esData = u.Payload
+		}
 	default:
 		return nil
 	}
 
-	pes := buildPES(streamID, u.PTS, u.DTS, esData)
+	pes := m.buildPES(pid, streamID, u.PTS, u.DTS, esData)
 	return m.packetize(pid, pes)
+}
+
+func (m *Muxer) aacInfo() (int, uint8) {
+	return m.aacSR, m.aacCh
+}
+
+// readAACConfig peeks at the first AAC payload to recover sample rate / channels.
+// Kernel payloads are raw AAC (no ADTS), in which case we fall back to the common
+// 44.1 kHz / stereo layout — the decoder will still play correctly because ADTS
+// we emit carries the exact frame length.
+func (m *Muxer) readAACConfig(payload []byte) {
+	if m.aacSR != 0 {
+		return
+	}
+	if len(payload) >= adtsFrameLen && payload[0] == 0xFF && (payload[1]&0xF0) == 0xF0 {
+		// Already ADTS: decode header bits 95-104 to recover sample rate.
+		idx := (payload[2] & 0x0F) >> 0
+		ch := (payload[2]&0x01)<<2 | (payload[3]&0xC0)>>6
+		switch idx {
+		case 0:
+			m.aacSR, m.aacCh = 96000, uint8(ch)
+		case 1:
+			m.aacSR, m.aacCh = 88200, uint8(ch)
+		case 2:
+			m.aacSR, m.aacCh = 64000, uint8(ch)
+		case 3:
+			m.aacSR, m.aacCh = 48000, uint8(ch)
+		case 4:
+			m.aacSR, m.aacCh = 44100, uint8(ch)
+		case 5:
+			m.aacSR, m.aacCh = 32000, uint8(ch)
+		default:
+			m.aacSR, m.aacCh = 44100, 2
+		}
+		if m.aacCh == 0 || m.aacCh > 7 {
+			m.aacCh = 2
+		}
+		return
+	}
+	m.aacSR = 44100
+	m.aacCh = 2
 }
 
 // Flush sends any remaining buffered TS packets.
@@ -544,15 +720,24 @@ func (m *Muxer) writePacket(pkt []byte) error {
 }
 
 func (m *Muxer) buildPAT() []byte {
-	sec := []byte{
-		0x00,       // table_id = PAT
-		0xB0, 0x0D, // section_syntax_indicator + length (13)
+	// PAT section (ISO 13818-1 §2.4.4.3):
+	//   table_id(1) + section_length(2) + transport_stream_id(2) +
+	//   version_curr(1) + section_number(1) + last_section_number(1) +
+	//   program_number(2) + pmt_pid(2) + CRC(4)
+	// section_length excludes table_id itself — it counts everything from
+	// section_length[0] through the CRC (15 bytes here). A fixed 0x00D used
+	// to encode the wrong value, which made every demuxer read the section
+	// 2 bytes short and then desynchronise the PMT table body.
+	pmt := pidBytes(pmtPID)
+	secBody := []byte{
 		0x00, 0x01, // transport_stream_id
 		0xC1,       // version 0, current_next=1
 		0x00, 0x00, // section_number, last_section_number
 		0x00, 0x01, // program_number = 1
-		byte(0xE0 | (pmtPID >> 8)), byte(pmtPID & 0xFF),
+		pmt[0], pmt[1],
 	}
+	sec := []byte{0x00, 0xB0, byte(len(secBody) + 4)} // table_id + section_length
+	sec = append(sec, secBody...)
 	crc := mpegCRC32(sec)
 	sec = append(sec, byte(crc>>24), byte(crc>>16), byte(crc>>8), byte(crc))
 
@@ -569,24 +754,66 @@ func (m *Muxer) buildPAT() []byte {
 	return pkt
 }
 
+// 13-bit PID → 2 bytes: first byte has 0xE0 (3 reserved high bits) | top 5 bits of PID; second byte has low 8 bits.
+func pidBytes(pid uint16) [2]byte {
+	return [2]byte{
+		byte(0xE0 | ((pid >> 8) & 0x1F)),
+		byte(pid & 0xFF),
+	}
+}
+
 func (m *Muxer) buildPMT() []byte {
-	sec := []byte{
-		0x02,       // table_id = PMT
-		0xB0, 0x17, // section_length = 23 (9 header + 5 video + 5 audio + 4 crc)
+	// Dynamic PMT: only include stream entries that have actually shown up.
+	// Pure-video sources demux cleanly with an empty audio section, and an
+	// audio-only path doesn't need an H.264 entry either.
+	type entry struct {
+		st        byte
+		pid       uint16
+		esInfoLen uint16 // 0 = no descriptors, most common case
+	}
+	var entries []entry
+	pcrPID := uint16(0x1FFF)
+	if m.hasVideo {
+		entries = append(entries, entry{container.TSStreamTypeH264, m.videoPID, 0})
+		pcrPID = m.videoPID
+	}
+	if m.hasAudio {
+		entries = append(entries, entry{container.TSStreamTypeAAC, m.audioPID, 0})
+	}
+
+	// PMT stream entry (ISO 13818-1 §2.4.4.8) is 5 bytes:
+	//   stream_type(1) + PID_reserved3+high5(1) + PID_low(1) +
+	//     ESinfo_reserved3+high5(1) + ESinfo_low(1)
+	// My previous writer emitted 0xF0 0x00 as ES_info_length — this is the
+	// low/high split of 0, so the high byte must be 0xE0 (111_00000), not
+	// 0xF0. 0xF0 = 111_10000 declares 4096 bytes of descriptor to follow,
+	// which made every post-PMT demuxer read garbage as stream entries.
+	pay := make([]byte, 0, 32)
+	for _, e := range entries {
+		pay = append(pay,
+			e.st,
+			byte(0xE0|((e.pid>>8)&0x1F)),
+			byte(e.pid&0xFF),
+			byte(0xE0|((e.esInfoLen>>8)&0x1F)),
+			byte(e.esInfoLen&0xFF),
+		)
+	}
+
+	pmtPIDBytes := pidBytes(pmtPID)
+	secLen := 9 + len(pay) + 4 // 9 = section header after table_id, 4 CRC
+
+	sec := make([]byte, 0, 12+len(pay)+4)
+	sec = append(sec,
+		0x02,                   // table_id = PMT
+		byte(0xB0|(secLen>>8)), // section_syntax_indicator + length
+		byte(secLen&0xFF),
 		0x00, 0x01, // program_number = 1
 		0xC1,       // version 0, current_next=1
 		0x00, 0x00, // section_number, last_section_number
-		byte(0xE0 | (videoPID >> 8)), byte(videoPID & 0xFF), // PCR_PID
-		0xF0, 0x00, // program_info_length = 0
-		// Video H.264
-		container.TSStreamTypeH264,
-		byte(0xE0 | (videoPID >> 8)), byte(videoPID & 0xFF),
-		0xF0, 0x00,
-		// Audio AAC
-		container.TSStreamTypeAAC,
-		byte(0xE0 | (audioPID >> 8)), byte(audioPID & 0xFF),
-		0xF0, 0x00,
-	}
+		byte((pcrPID>>8)&0x1F)|0xE0, byte(pcrPID&0xFF), // PCR_PID (pcrPID ∈ {videoPID, 0x1FFF})
+		0xE0, 0x00, // program_info_length = 0 (no descriptors)
+	)
+	sec = append(sec, pay...)
 	crc := mpegCRC32(sec)
 	sec = append(sec, byte(crc>>24), byte(crc>>16), byte(crc>>8), byte(crc))
 
@@ -595,27 +822,75 @@ func (m *Muxer) buildPMT() []byte {
 		pkt[i] = 0xFF
 	}
 	pkt[0] = 0x47
-	pkt[1] = 0x40 | byte((pmtPID>>8)&0x1F)
-	pkt[2] = byte(pmtPID & 0xFF)
+	pkt[1] = 0x40 | pmtPIDBytes[0]
+	pkt[2] = pmtPIDBytes[1]
 	pkt[3] = 0x10 | m.nextCC(pmtPID)
-	pkt[4] = 0x00
+	pkt[4] = 0x00 // pointer_field
 	copy(pkt[5:], sec)
 	return pkt
 }
 
-func buildPES(streamID byte, pts, dts time.Time, es []byte) []byte {
+// buildPES constructs a PES packet header + ES bytes for one kernel unit. It
+// also enforces a per-PID strictly monotonic DTS with a minimum 3-tick gap.
+// Kernel PTS values are often rounded to sample-integer units — AAC runs at
+// 44.1 kHz and 1024-sample AU produces PTS increments of barely 1 tick at the
+// TS 90 kHz clock. Downstream demuxers and remuxers treat sub-2-tick gaps as
+// effectively identical timestamps and refuse to hand them to their own
+// consumers with "non monotonically increasing dts". We bump duplicates by
+// enough ticks to keep every PES ≥ previous + 3.
+func (m *Muxer) buildPES(pid uint16, streamID byte, pts, dts time.Time, es []byte) []byte {
+	const clk = 90_000
+	const minStep = 3 // 3 ticks ≈ 33 µs; safely above any encoder precision error
+	toTicks := func(t time.Time) uint64 {
+		if t.IsZero() {
+			return 0
+		}
+		return uint64(t.UnixNano()) * clk / uint64(time.Second)
+	}
+
 	hasPTS := !pts.IsZero()
-	hasDTS := hasPTS && !dts.IsZero() && !dts.Equal(pts)
+	hasExplicitDTS := !dts.IsZero() && !dts.Equal(pts)
+
+	var ptsTicks, dtsTicks uint64
+	if hasPTS {
+		ptsTicks = toTicks(pts)
+	}
+	if hasPTS && hasExplicitDTS {
+		dtsTicks = toTicks(dts)
+	} else if hasPTS {
+		// No B-frames: PTS == DTS in the transport layer, even though the PES
+		// flags byte won't declare DTS explicitly.
+		dtsTicks = ptsTicks
+	}
+
+	// Clamp DTS strictly above the previous PES on this PID with a minimum
+	// step so sub-tick precision noise from the encoder doesn't collapse two
+	// PES into the same demuxer timestamp slot.
+	if dtsTicks > 0 {
+		if prev, ok := m.lastDTS[pid]; ok {
+			if dtsTicks < prev+minStep {
+				dtsTicks = prev + minStep
+				// Keep PTS equal to DTS for non-B-frame (flags=0x80) PES so
+				// the demuxer sees PTS == DTS as spec-compliant.
+				if !hasExplicitDTS {
+					ptsTicks = dtsTicks
+				}
+			}
+		}
+		m.lastDTS[pid] = dtsTicks
+	}
+
 	var opt []byte
 	flags := byte(0x00)
-	if hasPTS && hasDTS {
+	if hasPTS && hasExplicitDTS {
 		flags = 0xC0
-		opt = append(opt, encodeTS90(uint64(container.ToTransport(pts)), 0x30)...)
-		opt = append(opt, encodeTS90(uint64(container.ToTransport(dts)), 0x10)...)
+		opt = append(opt, encodeTS90(ptsTicks, 0x30)...)
+		opt = append(opt, encodeTS90(dtsTicks, 0x10)...)
 	} else if hasPTS {
 		flags = 0x80
-		opt = append(opt, encodeTS90(uint64(container.ToTransport(pts)), 0x20)...)
+		opt = append(opt, encodeTS90(ptsTicks, 0x20)...)
 	}
+
 	pesLen := 3 + len(opt) + len(es)
 	if pesLen > 0xFFFF {
 		pesLen = 0 // unbounded video PES
@@ -785,11 +1060,11 @@ type udpPubAdapter struct {
 	writer stream.StreamWriter
 }
 
-func (a *udpPubAdapter) ModuleInfo() registry.ModuleInfo     { return (&Adapter{}).ModuleInfo() }
-func (a *udpPubAdapter) Schemes() []string                   { return (&Adapter{}).Schemes() }
-func (a *udpPubAdapter) SupportsScheme(s string) bool        { return (&Adapter{}).SupportsScheme(s) }
-func (a *udpPubAdapter) CanPublish() bool                    { return true }
-func (a *udpPubAdapter) CanPlay() bool                       { return false }
+func (a *udpPubAdapter) ModuleInfo() registry.ModuleInfo { return (&Adapter{}).ModuleInfo() }
+func (a *udpPubAdapter) Schemes() []string               { return (&Adapter{}).Schemes() }
+func (a *udpPubAdapter) SupportsScheme(s string) bool    { return (&Adapter{}).SupportsScheme(s) }
+func (a *udpPubAdapter) CanPublish() bool                { return true }
+func (a *udpPubAdapter) CanPlay() bool                   { return false }
 func (a *udpPubAdapter) Play(context.Context, registry.PlaySession) (registry.Sink, error) {
 	return nil, errors.New("mpegts: publish-only helper")
 }

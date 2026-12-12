@@ -315,6 +315,20 @@ type RTPUnpacker interface {
 	Unpack(payload []byte, sequence uint16, timestamp uint32, marker bool) (*stream.Unit, error)
 }
 
+// RTPBatchUnpacker is an optional extension for payloads that may contain more
+// than one access unit, such as MPEG-4 Audio. Adapters that can dispatch every
+// completed unit should prefer it over RTPUnpacker.
+type RTPBatchUnpacker interface {
+	UnpackBatch(payload []byte, sequence uint16, timestamp uint32, marker bool) ([]*stream.Unit, error)
+}
+
+// RTPUnpackerConfigurer is an optional extension for codec-specific SDP/fmtp
+// parameters. Each unpacker belongs to one published track, so configuring it
+// must not mutate the shared codec module.
+type RTPUnpackerConfigurer interface {
+	ConfigureRTP(params map[string]string) error
+}
+
 // Frame is one container frame, the unit container writers produce.
 //
 // It is defined here so that the contract and the packers that emit it stay in

@@ -255,11 +255,12 @@ func TestSdpTracksH264Opus(t *testing.T) {
 	}
 }
 
-// TestSdpTracksRefusesBframes is the browser rule end to end: the offer is
-// refused, not accepted and played badly.
-func TestSdpTracksRefusesBframes(t *testing.T) {
-	if _, err := sdpTracks(bframeSDP("")); err == nil {
-		t.Fatal("b-frame offer was accepted")
+// TestSdpTracksAcceptsMainProfile mirrors buildOutbound: the WHIP entry
+// point no longer rejects SPS profiles other than Baseline.
+func TestSdpTracksAcceptsMainProfile(t *testing.T) {
+	b := bframeSDP("")
+	if _, err := sdpTracks(b); err != nil {
+		t.Fatalf("a Main-profile H.264 offer was rejected: %v", err)
 	}
 }
 
@@ -280,15 +281,19 @@ func TestSdpTracksRefusesEmpty(t *testing.T) {
 
 // --- outbound track table --------------------------------------------------
 
-func TestBuildOutboundRefusesBframes(t *testing.T) {
+// TestBuildOutboundAcceptsMainProfile is the positive counterpoint: Main/High
+// profile SPSes are allowed through because B-frames are optional at the
+// encoder's discretion (-bf 0 on FFmpeg/OBS) and modern browsers handle
+// Main/High + zero B-frames without reorder issues.
+func TestBuildOutboundAcceptsMainProfile(t *testing.T) {
 	if _, err := buildOutbound([]*stream.Track{{
 		Codec: codecH264, Kind: stream.KindVideo, Timescale: h264Rate,
 		Params: map[string]string{
 			paramSPS: hex.EncodeToString(mainBFSPS),
 			paramPPS: hex.EncodeToString(mainBFPPS),
 		},
-	}}); err == nil {
-		t.Fatal("a b-frame path was made playable")
+	}}); err != nil {
+		t.Fatalf("a Main-profile H.264 path was rejected: %v", err)
 	}
 }
 

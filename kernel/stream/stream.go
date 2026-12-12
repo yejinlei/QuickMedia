@@ -22,6 +22,7 @@ package stream
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/yejinlei/quickmedia/memory"
@@ -92,6 +93,39 @@ type Track struct {
 	Params    map[string]string
 	Bandwidth uint64
 	Timescale uint64
+
+	// paramsMu guards late parameter discovery (e.g. WHIP SPS/PPS arriving
+	// inside the first IDR rather than in the SDP fmtp). Initial parameters
+	// are written before the track is published and need no lock.
+	paramsMu sync.RWMutex
+}
+
+// Param returns one codec parameter, safe for concurrent use with SetParam.
+func (t *Track) Param(key string) string {
+	t.paramsMu.RLock()
+	defer t.paramsMu.RUnlock()
+	return t.Params[key]
+}
+
+// SetParam updates one codec parameter after publication.
+func (t *Track) SetParam(key, value string) {
+	t.paramsMu.Lock()
+	defer t.paramsMu.Unlock()
+	if t.Params == nil {
+		t.Params = make(map[string]string)
+	}
+	t.Params[key] = value
+}
+
+// ParamMap returns a copy of all codec parameters.
+func (t *Track) ParamMap() map[string]string {
+	t.paramsMu.RLock()
+	defer t.paramsMu.RUnlock()
+	out := make(map[string]string, len(t.Params))
+	for k, v := range t.Params {
+		out[k] = v
+	}
+	return out
 }
 
 // TrackID indexes a track inside a Stream. It must match the ordering used by

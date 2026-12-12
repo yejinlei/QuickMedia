@@ -105,6 +105,11 @@ type Options struct {
 	// AuthToken, when non-empty, requires "Authorization: Bearer <token>" on
 	// every request. A WHIP DELETE uses the session's own credential instead.
 	AuthToken string
+	// UDPMin/UDPMax bound the ICE host-candidate UDP ports. Zero lets Pion
+	// choose ephemeral ports; setting a small range makes firewall/security
+	// group rules practical for public deployments.
+	UDPMin uint16
+	UDPMax uint16
 }
 
 // --- server -----------------------------------------------------------------
@@ -116,6 +121,7 @@ type Server struct {
 	mgr    *path.Manager
 	opts   Options
 	closer chan struct{}
+	api    *webrtc.API
 
 	mu         sync.Mutex
 	publishers map[string]*publisherSession
@@ -144,8 +150,17 @@ func NewServer(mgr *path.Manager, opts Options) *Server {
 	if opts.ICETimeout == 0 {
 		opts.ICETimeout = 5 * time.Second
 	}
+	se := webrtc.SettingEngine{}
+	if opts.UDPMin > 0 && opts.UDPMax >= opts.UDPMin {
+		if err := se.SetEphemeralUDPPortRange(opts.UDPMin, opts.UDPMax); err != nil {
+			// Invalid range is a programming/config error; leave ports
+			// ephemeral rather than preventing server startup.
+			opts.UDPMin, opts.UDPMax = 0, 0
+		}
+	}
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(se))
 	return &Server{
-		mgr: mgr, opts: opts, closer: make(chan struct{}),
+		mgr: mgr, opts: opts, closer: make(chan struct{}), api: api,
 		publishers: make(map[string]*publisherSession),
 		players:    make(map[string]*playerSession),
 		tokens:     make(map[string]string),
@@ -177,11 +192,17 @@ func (s *Server) Close() {
 
 // Handle mounts both endpoints on mux. Each path is registered with and without
 // a trailing slash: a mux pattern without one matches only the exact path.
-func (s *Server) Handle(mux *http.ServeMux) {
-	mux.Handle(s.opts.WHEPPath, s)
-	mux.Handle(s.opts.WHEPPath+"/", s)
-	mux.Handle(s.opts.WHIPPath, s)
-	mux.Handle(s.opts.WHIPPath+"/", s)
+func (s *Server) Handle(mux *http.ServeMux, middleware ...func(http.Handler) http.Handler) {
+	var h http.Handler = s
+	for i := len(middleware) - 1; i >= 0; i-- {
+		if middleware[i] != nil {
+			h = middleware[i](h)
+		}
+	}
+	mux.Handle(s.opts.WHEPPath, h)
+	mux.Handle(s.opts.WHEPPath+"/", h)
+	mux.Handle(s.opts.WHIPPath, h)
+	mux.Handle(s.opts.WHIPPath+"/", h)
 }
 
 // Count reports how many sessions each direction holds.
@@ -620,7 +641,7 @@ func (s *Server) iceConfig() webrtc.Configuration {
 // hand-built set with a single profile would reject offers that name any other
 // variant, which some browsers do.
 func (s *Server) newPeerConnection() (*webrtc.PeerConnection, error) {
-	return webrtc.NewPeerConnection(s.iceConfig())
+	return s.api.NewPeerConnection(s.iceConfig())
 }
 
 // --- helpers ---------------------------------------------------------------
@@ -719,10 +740,7 @@ func cloneTracks(in []*stream.Track) []*stream.Track {
 		if t == nil {
 			continue
 		}
-		p := make(map[string]string, len(t.Params))
-		for k, v := range t.Params {
-			p[k] = v
-		}
+		p := t.ParamMap()
 		out[i] = &stream.Track{
 			ID: t.ID, Codec: t.Codec, Kind: t.Kind,
 			Params: p, Bandwidth: t.Bandwidth, Timescale: t.Timescale,

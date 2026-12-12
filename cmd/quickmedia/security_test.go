@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +56,44 @@ func TestSecurityPolicyIPAndTokens(t *testing.T) {
 	st := sm.Stats()
 	if st.IPDenied != 2 || st.PublishDenied != 1 || st.PlayDenied != 1 {
 		t.Fatalf("unexpected stats: %+v", st)
+	}
+}
+
+func TestSecurityUpdateRejectsInvalidCIDRAndPreservesPolicy(t *testing.T) {
+	sm := NewSecurityManager(SecurityPolicy{DenyIPs: []string{"10.0.0.0/8"}})
+	err := sm.Update(SecurityPolicy{AllowIPs: []string{"10.0.0.0/33"}})
+	if err == nil {
+		t.Fatal("invalid CIDR was accepted")
+	}
+	if got := sm.Policy().DenyIPs; len(got) != 1 || got[0] != "10.0.0.0/8" {
+		t.Fatalf("previous policy was replaced: %+v", sm.Policy())
+	}
+}
+
+func TestSecurityPersistFailureDoesNotActivatePolicy(t *testing.T) {
+	dir := t.TempDir()
+	// A directory at the target path makes os.Rename fail on every platform.
+	target := filepath.Join(dir, "policy.json")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sm := NewSecurityManager(SecurityPolicy{})
+	if err := sm.SetPersistFile(target); err == nil {
+		t.Fatal("loading a directory as the policy file must fail")
+	}
+}
+
+func TestSecurityAPIRejectsInvalidPolicy(t *testing.T) {
+	mgr := path.NewManager(path.Config{RingSize: 16, Retain: time.Second})
+	defer mgr.Close()
+	sec := NewSecurityManager(SecurityPolicy{})
+	ctrl := newControlHandler(mgr, sec, time.Now())
+	body := []byte(`{"deny_ips":["not-an-ip"]}`)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/security", bytes.NewReader(body))
+	ctrl.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
 	}
 }
 

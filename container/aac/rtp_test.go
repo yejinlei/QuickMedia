@@ -26,13 +26,8 @@ func selectModule() (registry.CodecPacker, error) {
 	return registry.SelectCodec(CodecID)
 }
 
-// TestRTPRoundTrip covers RFC 3640: a two-byte header holding the config length
-// in the high byte and the access unit length in the low byte.
-//
-// The length byte is the whole story — there is no splitting for this codec, so
-// the only way an audio frame can go missing is for the length to lie. The
-// assertion is on the recovered payload, not the header, because the header is
-// transport framing and the media is what a player needs.
+// TestRTPRoundTrip covers RFC 3640 mpeg4-generic framing: a 16-bit
+// AU-headers-length followed by a 13-bit AU size and 3-bit AU index.
 func TestRTPRoundTrip(t *testing.T) {
 	au := []byte{0x21, 0x6f, 0x84, 0x03, 0x80, 0xaa, 0xbb}
 
@@ -50,14 +45,14 @@ func TestRTPRoundTrip(t *testing.T) {
 		t.Fatalf("payloads = %d, want 1", len(payloads))
 	}
 	pl := payloads[0]
-	if pl[0] != 0x00 {
-		t.Fatalf("config length byte = 0x%02x, want 0x00", pl[0])
+	if got := int(pl[0])<<8 | int(pl[1]); got != 16 {
+		t.Fatalf("AU-headers-length = %d bits, want 16", got)
 	}
-	if pl[1] != byte(len(au)) {
-		t.Fatalf("au length byte = %d, want %d", pl[1], len(au))
+	if got := int(pl[2])<<5 | int(pl[3])>>3; got != len(au) {
+		t.Fatalf("AU size = %d, want %d", got, len(au))
 	}
-	if !bytes.Equal(pl[2:], au) {
-		t.Fatalf("payload = % x, want % x", pl[2:], au)
+	if !bytes.Equal(pl[4:], au) {
+		t.Fatalf("payload = % x, want % x", pl[4:], au)
 	}
 	if seq != 43 {
 		t.Fatalf("seq = %d, want 43", seq)
@@ -106,18 +101,28 @@ func TestRTPRejectsOversizedAudio(t *testing.T) {
 		t.Fatalf("max payload = %d, want %d", got, maxPayload)
 	}
 
-	au := make([]byte, maxPayload-1)
+	au := make([]byte, maxPayload+1000)
 	payloads, seq, ts := p.Pack(audioUnit(au), 5, 100)
-	if len(payloads) != 0 {
-		t.Fatalf("an oversized access unit produced %d payloads, want 0", len(payloads))
+	if len(payloads) != 2 {
+		t.Fatalf("a large access unit produced %d payloads, want 2", len(payloads))
 	}
-	if seq != 5 || ts != 100 {
-		t.Fatalf("seq/ts = %d/%d, want 5/100 (unchanged)", seq, ts)
+	if seq != 7 || ts != 100 {
+		t.Fatalf("seq/ts = %d/%d, want 7/100", seq, ts)
+	}
+	up, _ := newRTPUnpacker()
+	var got *stream.Unit
+	for i, pl := range payloads {
+		got, err = up.Unpack(pl, uint16(5+i), 100, i == len(payloads)-1)
+		if err != nil {
+			t.Fatalf("fragment %d: %v", i, err)
+		}
+	}
+	if got == nil || !bytes.Equal(got.Payload, au) {
+		t.Fatal("fragmented access unit did not round-trip")
 	}
 
-	// Exactly at the limit is legal: the 2-byte header plus the budget fills the
-	// payload, and the difference is one byte of the boundary.
-	au = make([]byte, maxPayload-2)
+	// Exactly one packet worth of media plus the four-byte framing is legal.
+	au = make([]byte, maxPayload-4)
 	payloads, _, _ = p.Pack(audioUnit(au), 5, 100)
 	if len(payloads) != 1 {
 		t.Fatalf("at the limit payloads = %d, want 1", len(payloads))
@@ -136,13 +141,34 @@ func TestRTPUnpackerRejectsBadFrames(t *testing.T) {
 	if _, err := up.Unpack([]byte{0x00}, 0, 0, true); err == nil {
 		t.Fatal("a payload without a length byte must be refused")
 	}
-	if _, err := up.Unpack([]byte{0x01, 0x05, 1, 2, 3}, 0, 0, true); err == nil {
-		t.Fatal("a payload advertising a config must be refused")
-	}
-	// The header says five bytes follow, only three do. Without this the unpacker
-	// would hand back a frame whose length the header does not support.
-	if _, err := up.Unpack([]byte{0x00, 0x05, 1, 2, 3}, 0, 0, true); err == nil {
+	if _, err := up.Unpack([]byte{0x00, 0x10, 0x00, 0x28, 1, 2, 3}, 0, 0, true); err == nil {
 		t.Fatal("a length mismatch must be refused")
+	}
+}
+
+func TestRTPUnpacksAggregatedAccessUnits(t *testing.T) {
+	up, err := newRTPUnpacker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	aus := [][]byte{{0x21, 0x10, 0xaa}, {0x21, 0x10, 0xbb, 0xcc}}
+	// Two 13-bit AU sizes + two 3-bit indices = 32 header bits.
+	payload := []byte{0x00, 0x20, 0x00, 0x18, 0x00, 0x20}
+	for _, au := range aus {
+		payload = append(payload, au...)
+	}
+	batch := up.(registry.RTPBatchUnpacker)
+	units, err := batch.UnpackBatch(payload, 9, 44100, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(units) != 2 {
+		t.Fatalf("units = %d, want 2", len(units))
+	}
+	for i := range aus {
+		if !bytes.Equal(units[i].Payload, aus[i]) {
+			t.Fatalf("AU %d = % x, want % x", i, units[i].Payload, aus[i])
+		}
 	}
 }
 

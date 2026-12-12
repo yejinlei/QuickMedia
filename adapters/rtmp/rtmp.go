@@ -109,6 +109,11 @@ func init() { registry.Register(&Adapter{}) }
 // A connection accepted for the wrong protocol fails here with an error rather
 // than being accepted and then refused mid-stream.
 func ServeConn(ctx context.Context, conn net.Conn, m *path.Manager) error {
+	return ServeConnWithAuth(ctx, conn, m, nil)
+}
+
+// ServeConnWithAuth is ServeConn with an optional URL/token authorization hook.
+func ServeConnWithAuth(ctx context.Context, conn net.Conn, m *path.Manager, authFunc func(publish bool, pathName, remoteAddr, token string) bool) error {
 	sc := &gortmplib.ServerConn{RW: conn}
 	if err := sc.Initialize(); err != nil {
 		return err
@@ -121,6 +126,19 @@ func ServeConn(ctx context.Context, conn net.Conn, m *path.Manager) error {
 	// validates path names, and every other adapter strips it first, so RTMP
 	// must too: leaving it in makes /live/test a name nothing else can name.
 	name := strings.TrimPrefix(sc.URL.Path, "/")
+	if authFunc != nil {
+		token := sc.URL.Query().Get("token")
+		if token == "" && sc.URL.User != nil {
+			if p, ok := sc.URL.User.Password(); ok {
+				token = p
+			} else {
+				token = sc.URL.User.Username()
+			}
+		}
+		if !authFunc(sc.Publish, name, ad.remote, token) {
+			return fmt.Errorf("rtmp: unauthorized")
+		}
+	}
 	if sc.Publish {
 		src, err := m.Publish(ctx, ad, registry.SinkRequest{
 			Path:   name,
