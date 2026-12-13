@@ -175,6 +175,71 @@ func (s *SSH) Close() error {
 	return s.client.Close()
 }
 
+// downloadToRemote fetches url into remotePath on the target host with curl.
+// The candidate URLs are tried in order, mirror first. It returns an error if
+// every candidate fails, so the caller can fall back to a local fetch + scp.
+func downloadToRemote(s *SSH, url, remotePath string) error {
+	var lastErr error
+	for _, u := range downloadCandidates(url) {
+		// --max-time keeps a throttled mirror from hanging a deploy for tens of
+		// minutes; the next candidate (or the caller's fallback) gets a turn.
+		if _, err := s.Run(fmt.Sprintf("curl -fsSL --connect-timeout 15 --max-time 600 --retry 2 -o %s %s", quote(remotePath), quote(u))); err != nil {
+			lastErr = err
+			continue
+		}
+		if _, err := s.Run(fmt.Sprintf("chmod +x %s", quote(remotePath))); err != nil {
+			return err
+		}
+		return nil
+	}
+	return lastErr
+}
+
+// downloadCandidates lists the URLs to try for one artifact, mirror first. The
+// direct GitHub release CDN (objects.githubusercontent.com) is frequently
+// throttled to a few KB/s from many regions, turning a 14 MB artifact into a
+// 40-minute download, while a mirror in the same region is near-native speed.
+// Trying the mirror first keeps a deploy from stalling. Only GitHub URLs are
+// rewritten; everything else is fetched directly.
+func downloadCandidates(url string) []string {
+	if strings.HasPrefix(url, "https://github.com/") {
+		return []string{"https://ghfast.top/" + url, url}
+	}
+	return []string{url}
+}
+
+// remotePlatform reports the GOOS/GOARCH names of the remote host, used to pick
+// a release asset that actually runs there. A deploy tool running on Windows
+// must still download the Linux artifact it is about to push over SSH, so the
+// platform comes from the target, never from qm's own machine.
+func remotePlatform(s *SSH) (goos, goarch string, err error) {
+	out, err := s.Run("uname -s; uname -m")
+	if err != nil {
+		return "", "", err
+	}
+	parts := strings.Split(strings.TrimSpace(out), "\n")
+	if len(parts) < 2 {
+		return "", "", fmt.Errorf("ssh: unexpected uname output %q", out)
+	}
+	switch parts[0] {
+	case "Linux":
+		goos = "linux"
+	case "Darwin":
+		goos = "darwin"
+	default:
+		return "", "", fmt.Errorf("ssh: unsupported remote OS %q", parts[0])
+	}
+	switch parts[1] {
+	case "x86_64", "amd64":
+		goarch = "amd64"
+	case "aarch64", "arm64":
+		goarch = "arm64"
+	default:
+		return "", "", fmt.Errorf("ssh: unsupported remote arch %q", parts[1])
+	}
+	return goos, goarch, nil
+}
+
 // quote wraps a path in single quotes, escaping any embedded quotes, so paths
 // with spaces or shell metacharacters are safe to splice into a command line.
 func quote(p string) string {

@@ -16,7 +16,20 @@ import (
 // is no coordinator to bootstrap first — peers are linked directly through
 // -cluster-peers.
 func deployCluster(t *Topology, src Source, password string) error {
-	bin, err := fetchSource(src, "")
+	// Probe the remote platform from the first node before downloading, so the
+	// asset matches the cluster rather than the machine qm runs on.
+	first := t.node(t.Installs[0])
+	probe, err := dial(ConnConfig{Host: first.Host, Port: first.Port, User: first.User, KeyFile: first.SSHKey, Password: password})
+	if err != nil {
+		return err
+	}
+	goos, goarch, err := remotePlatform(probe)
+	probe.Close()
+	if err != nil {
+		return err
+	}
+
+	bin, err := fetchSource(src, goos, goarch, "")
 	if err != nil {
 		return err
 	}

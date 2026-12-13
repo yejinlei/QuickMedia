@@ -39,6 +39,8 @@ type installOptions struct {
 	version string
 	asset   string
 	dataDir string
+	goos    string
+	goarch  string
 }
 
 // componentRegistry is the set of components qm knows how to install.
@@ -179,6 +181,19 @@ func installComponentByID(cfg ConnConfig, id string, opts installOptions) error 
 		return fmt.Errorf("unknown component %q; available: %s", id, availableComponents())
 	}
 
+	// The asset must match the remote host's platform, not the platform qm
+	// happens to run on. Probe it over SSH before downloading anything.
+	s, err := dial(cfg)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+
+	goos, goarch, err := remotePlatform(s)
+	if err != nil {
+		return err
+	}
+
 	src := c.Source
 	if opts.version != "" {
 		src.Version = opts.version
@@ -187,56 +202,66 @@ func installComponentByID(cfg ConnConfig, id string, opts installOptions) error 
 		src.Asset = opts.asset
 	}
 
-	bin, err := fetchSource(src, "")
+	// Resolve the asset URL first so a remote download (which fetches the file
+	// on the target host, where egress is usually better) can use it if the
+	// local machine cannot reach the release CDN.
+	assetURL, err := resolveSourceURL(src, goos, goarch)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(bin)
-
-	s, err := dial(cfg)
-	if err != nil {
-		return err
-	}
-	defer s.Close()
 
 	if _, err := s.Run(fmt.Sprintf("mkdir -p %s", quote(filepath.Dir(c.BinPath)))); err != nil {
 		return fmt.Errorf("mkdir: %w", err)
 	}
 
-	if c.Archive {
-		// The artifact is a tarball that unpacks a directory tree. Upload it,
-		// unpack into BinPath's parent, and let the remote binary run in place.
-		installDir := filepath.Dir(filepath.Dir(c.BinPath))
-		if _, err := s.Run(fmt.Sprintf("mkdir -p %s", quote(installDir))); err != nil {
-			return fmt.Errorf("mkdir install dir: %w", err)
-		}
-		archive := installDir + "/" + id + ".tar.gz"
-		archiveBytes, err := os.ReadFile(bin)
-		if err != nil {
-			return fmt.Errorf("read archive: %w", err)
-		}
-		if err := s.Upload(archive, archiveBytes); err != nil {
-			return fmt.Errorf("upload archive: %w", err)
-		}
-		if _, err := s.Run(fmt.Sprintf("tar -xzf %s -C %s --strip-components=1", quote(archive), quote(installDir))); err != nil {
-			return fmt.Errorf("extract archive: %w", err)
-		}
-		if _, err := s.Run(fmt.Sprintf("rm -f %s", quote(archive))); err != nil {
-			return fmt.Errorf("remove archive: %w", err)
-		}
+	// Prefer fetching the artifact on the remote host, which usually has better
+	// egress to the release CDN than the machine running qm. If the remote has
+	// no curl (or its egress is also blocked) fall back to a local fetch + scp.
+	remoteOK := downloadToRemote(s, assetURL, c.BinPath) == nil
+	if remoteOK {
+		fmt.Printf("downloaded %s on remote %s\n", id, cfg.Host)
 	} else {
-		// Most upstream releases are single binaries; the executable is
-		// extracted from the archive before upload. The bundled quickmedia
-		// build is bare and used as-is.
-		binBytes, err := resolveComponentBinary(bin, id)
+		bin, err := fetchSource(src, goos, goarch, "")
 		if err != nil {
-			return err
+			return fmt.Errorf("download %s: %w", id, err)
 		}
-		if err := s.Upload(c.BinPath, binBytes); err != nil {
-			return fmt.Errorf("upload binary: %w", err)
-		}
-		if _, err := s.Run(fmt.Sprintf("chmod +x %s", quote(c.BinPath))); err != nil {
-			return fmt.Errorf("chmod: %w", err)
+		defer os.Remove(bin)
+
+		if c.Archive {
+			// The artifact is a tarball that unpacks a directory tree. Upload it,
+			// unpack into BinPath's parent, and let the remote binary run in place.
+			installDir := filepath.Dir(filepath.Dir(c.BinPath))
+			if _, err := s.Run(fmt.Sprintf("mkdir -p %s", quote(installDir))); err != nil {
+				return fmt.Errorf("mkdir install dir: %w", err)
+			}
+			archive := installDir + "/" + id + ".tar.gz"
+			archiveBytes, err := os.ReadFile(bin)
+			if err != nil {
+				return fmt.Errorf("read archive: %w", err)
+			}
+			if err := s.Upload(archive, archiveBytes); err != nil {
+				return fmt.Errorf("upload archive: %w", err)
+			}
+			if _, err := s.Run(fmt.Sprintf("tar -xzf %s -C %s --strip-components=1", quote(archive), quote(installDir))); err != nil {
+				return fmt.Errorf("extract archive: %w", err)
+			}
+			if _, err := s.Run(fmt.Sprintf("rm -f %s", quote(archive))); err != nil {
+				return fmt.Errorf("remove archive: %w", err)
+			}
+		} else {
+			// Most upstream releases are single binaries; the executable is
+			// extracted from the archive before upload. The bundled quickmedia
+			// build is bare and used as-is.
+			binBytes, err := resolveComponentBinary(bin, id)
+			if err != nil {
+				return err
+			}
+			if err := s.Upload(c.BinPath, binBytes); err != nil {
+				return fmt.Errorf("upload binary: %w", err)
+			}
+			if _, err := s.Run(fmt.Sprintf("chmod +x %s", quote(c.BinPath))); err != nil {
+				return fmt.Errorf("chmod: %w", err)
+			}
 		}
 	}
 

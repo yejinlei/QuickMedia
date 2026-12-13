@@ -19,6 +19,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 )
 
 func main() {
@@ -197,7 +198,7 @@ func runSelfUpdate(args []string) error {
 
 	// Reuse the qm release channel for the qm binary itself.
 	src := Source{Kind: "github", Repo: *repo, Asset: "qm-*", Token: *token}
-	path, err := fetchSource(src, exe+".new")
+	path, err := fetchSource(src, runtime.GOOS, runtime.GOARCH, exe+".new")
 	if err != nil {
 		return err
 	}

@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"runtime"
 	"strings"
 )
 
@@ -46,16 +45,24 @@ type releaseInfo struct {
 	Assets  []releaseAsset `json:"assets"`
 }
 
-// Assets expands the Asset pattern into platform-specific candidate names. A
-// literal "*" is replaced by the GOOS/GOARCH pair; otherwise the name is used
-// as-is. This lets a spec say "prometheus-*" and match
-// "prometheus-2.45.0.linux-amd64.tar.gz" in one place.
-func (s Source) Assets() []string {
+// Assets expands the Asset pattern into platform-specific candidate names,
+// ordered so the exact name is tried before the glob. A literal "*" is replaced
+// by the goos/goarch pair; a trailing "*" is kept as a prefix candidate because
+// real asset names often carry a suffix the spec cannot know (the ".exe" that
+// Windows releases add). This lets a spec say "quickmedia-*" and match both
+// "quickmedia-linux-amd64" and "quickmedia-windows-amd64.exe". The platform
+// comes from the caller so a deployment tool running on Windows can still pick
+// the Linux artifact it is about to push over SSH.
+func (s Source) Assets(goos, goarch string) []string {
 	if s.Asset == "" {
 		return nil
 	}
 	if strings.Contains(s.Asset, "*") {
-		return []string{strings.ReplaceAll(s.Asset, "*", fmt.Sprintf("%s-%s", runtime.GOOS, runtime.GOARCH))}
+		out := []string{strings.ReplaceAll(s.Asset, "*", fmt.Sprintf("%s-%s", goos, goarch))}
+		if strings.HasSuffix(s.Asset, "*") {
+			out = append(out, s.Asset)
+		}
+		return out
 	}
 	return []string{s.Asset}
 }
@@ -64,8 +71,10 @@ func (s Source) Assets() []string {
 // that does not care where the file lands passes "" and gets a temp file; the
 // caller is responsible for removing it. The download is streamed to a temp
 // file and renamed, so an interrupted fetch never leaves a truncated binary
-// behind at the destination.
-func fetchSource(src Source, outFile string) (string, error) {
+// behind at the destination. goos/goarch is the target platform the asset is
+// matched against; it is the remote host for a deploy, not necessarily the
+// machine qm runs on.
+func fetchSource(src Source, goos, goarch, outFile string) (string, error) {
 	if outFile == "" {
 		f, err := os.CreateTemp("", "qm-*.dl")
 		if err != nil {
@@ -90,7 +99,7 @@ func fetchSource(src Source, outFile string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	asset, err := pickAsset(assets, src.Assets(), src.Version)
+	asset, err := pickAsset(assets, src.Assets(goos, goarch), src.Version)
 	if err != nil {
 		return "", err
 	}
@@ -101,6 +110,27 @@ func fetchSource(src Source, outFile string) (string, error) {
 	}
 	fmt.Printf("saved %s\n", outFile)
 	return outFile, nil
+}
+
+// resolveSourceURL works out the download URL for the platform-specific asset
+// without downloading it. It is the piece a remote download needs: the URL is
+// handed to the remote host, which fetches the artifact with its own egress.
+// The machine running qm often cannot reach objects.githubusercontent.com while
+// the bare-metal host it is deploying to can reach it fine, so the artifact is
+// fetched where it will actually run.
+func resolveSourceURL(src Source, goos, goarch string) (string, error) {
+	if src.Kind == "url" {
+		return src.URL, nil
+	}
+	assets, _, err := resolveRelease(src.Repo, src.Version, src.Token)
+	if err != nil {
+		return "", err
+	}
+	asset, err := pickAsset(assets, src.Assets(goos, goarch), src.Version)
+	if err != nil {
+		return "", err
+	}
+	return asset.URL, nil
 }
 
 // resolveRelease fetches the release payload for version (or /releases/latest).
@@ -170,7 +200,7 @@ func pickAsset(assets []releaseAsset, want []string, version string) (releaseAss
 	for _, a := range assets {
 		names = append(names, a.Name)
 	}
-	return releaseAsset{}, fmt.Errorf("no matching asset for %s/%s in release; available: %s", runtime.GOOS, runtime.GOARCH, strings.Join(names, ", "))
+	return releaseAsset{}, fmt.Errorf("no matching asset for %s in release; available: %s", strings.Join(want, " / "), strings.Join(names, ", "))
 }
 
 // downloadToFile streams url into outPath via a temp file, then renames it.
