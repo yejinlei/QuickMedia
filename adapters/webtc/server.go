@@ -66,20 +66,28 @@ const Version = "0.1.0"
 
 const (
 	codecH264 stream.CodecID = "h264"
+	codecH265 stream.CodecID = "h265"
 	codecOpus stream.CodecID = "opus"
 	codecAAC  stream.CodecID = "aac"
 
+	paramVPS = "vps"
 	paramSPS = "sps"
 	paramPPS = "pps"
 
 	opusRate = 48000
 	h264Rate = 90000
+	h265Rate = 90000
 	streamID = "quickmedia"
 
 	trackVideo = "video"
 	trackAudio = "audio"
 
 	opusFmtp = "minptime=10;useinbandfec=1"
+
+	// h265Fmtp is the fmtp line a WHEP answer carries for an HEVC sender. Pion
+	// has no MimeTypeH265 constant (HEVC is draft in WebRTC), so the codec is
+	// declared by its RFC 7798 RTP name on both sides of the exchange.
+	h265Fmtp = "level-asymmetry-allowed=1;packetization-mode=1"
 )
 
 // --- options ----------------------------------------------------------------

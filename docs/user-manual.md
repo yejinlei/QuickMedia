@@ -105,6 +105,7 @@ QuickMedia 的配置有两种方式：命令行 flag（优先级高）和 JSON �
 | `-hlspath` | `/live/` | HLS HTTP 挂点前缀 |
 | `-hlsdir` | （空=RAM） | 分片落盘目录 |
 | `-llhls` | `false` | Low-Latency HLS (fMP4/CMAF) |
+| `-fmp4hls` | `false` | 分片 MP4 (CMAF 2.0) HLS；H.265/AV1 需此或 `-llhls` |
 | `-ring` | `512` | 每订阅者队列深度 |
 
 #### 路径生命周期
@@ -144,6 +145,9 @@ QuickMedia 的配置有两种方式：命令行 flag（优先级高）和 JSON �
 | `-rec-max-files` | `0` | 录像目录最大文件数；`0` 禁用 |
 | `-hls-max-bytes` | `0` | HLS 段目录最大字节数（仅 `-hlsdir` 非空时生效）；`0` 禁用 |
 | `-quota-interval` | `1m` | 磁盘配额修剪扫描间隔 |
+| `-log-format` | `text` | 结构化日志格式：`text` 或 `json` |
+| `-log-level` | `info` | 日志级别：`debug`、`info`、`warn`、`error` |
+| `-request-id` | `true` | 为每个请求生成并输出请求级关联 ID（`X-Request-Id`） |
 
 ### 2.2 JSON 配置文件
 
@@ -178,6 +182,11 @@ QuickMedia 的配置有两种方式：命令行 flag（优先级高）和 JSON �
   "rec_max_files":  500,              // -rec-max-files  文件数上限
   "hls_max_bytes":  "2GiB",           // -hls-max-bytes  HLS 段目录字节上限
   "quota_interval": "1m",             // -quota-interval 修剪扫描间隔
+
+  // === 日志与链路追踪 ===
+  "log_format":     "text",           // -log-format  text / json
+  "log_level":      "info",           // -log-level  debug/info/warn/error
+  "request_id":     true,             // -request-id  请求级关联 ID 开关
 
   // === WebRTC ===
   "stun_server":      "",             // -stun
@@ -307,7 +316,7 @@ flowchart LR
 | **H.264** | ✅ AVCC | ✅ | 全链路 |
 | **AAC** | ✅ RFC 3640 | ✅ | 音视频双轨 |
 | **Opus** | ✅ | ✅ | WebRTC |
-| **H.265 (HEVC)** | ⚠️ 部分 | ⚠️ | RFC 7798 RTP，MSE 封装待补 |
+| **H.265 (HEVC)** | ⚠️ fMP4/LL-HLS | ⚠️ 部分 | RFC 7798 RTP；WebRTC 播放/发布已支持，HLS 需 `-fmp4hls` 或 `-llhls`（MPEG-TS 变体仅 H.264） |
 
 ### 3.3 URL 路径约定
 
@@ -574,6 +583,8 @@ const whepUrl = "http://server:18080/whep?path=room1&token=secret123";
 # http://server:18080/room1.flv
 ```
 
+> **H.265 (HEVC) over WebRTC**：QuickMedia 接受 H.265 的 WHIP offer 和 WHEP 请求，并按 RFC 7798 打包/解包（单 NAL + FU type 49）。发布端从 `sprop-vps/sps/pps` 或首帧 in-band NAL 提取参数集；播放端以 `H265/90000` RTP 轨发送。需要浏览器/设备侧支持 H.265 解码（Safari、部分 Chrome 平台、原生 WebRTC 栈）。**注意**：此项已实现并附单元测试，但尚未经真实浏览器端到端验证——首次部署 HEVC 前请先用 ffmpeg 推 `libx265` 流到 WHIP 并用支持 HEVC 的播放器实测。
+
 ### 7.4 多路并发 + API 管理
 
 > **问题**：批量推流（多路 CCTV / 直播间），用 API 统一管理。
@@ -755,6 +766,29 @@ curl -s http://127.0.0.1:18080/metrics | grep -E 'backpressured|evicted'
 
 ---
 
+### 7.12 日志与请求级链路追踪
+
+QuickMedia 默认以结构化 `slog` 输出到 stderr，标准库 `log` 也汇入同一处理器，因此所有历史日志行共享时间戳、级别与输出目标。格式与级别由 `-log-format` / `-log-level` 控制。
+
+每个进入进程的请求都会获得一个请求级关联 ID（`request_id`），并通过 `X-Request-Id` 响应头回显。关键点在于：**这个 ID 跨越协议边界**——同一个发布源经 RTSP/RTMP/SRT/RIST 推入，再被 HLS/WebRTC/HTTP-FLV 拉走，各协议会话的日志行都携带同一个 `request_id`，从而可以用一条命令串起整条链路：
+
+```bash
+./quickmedia -log-format json -log-level info
+# 日志示例（json 格式，字段已省略）：
+# {"time":"...","level":"INFO","msg":"rtsp announce","request_id":"a1b2c3d4e5f60718","path":"cam01","remote":"192.168.1.10:5000"}
+# {"time":"...","level":"INFO","msg":"http request","request_id":"a1b2c3d4e5f60718","method":"GET","path":"/live/cam01.m3u8"}
+```
+
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `-log-format` | `text` | 结构化格式：`text` 或 `json` |
+| `-log-level` | `info` | 级别：`debug`、`info`、`warn`、`error` |
+| `-request-id` | `true` | 请求级关联 ID 开关；关闭时热路径零开销 |
+
+控制面请求（`/api/*`、`/metrics`、`/_cluster`、`/moq`）会记录访问日志；媒体面请求（每个 HLS 分片、长连接 FLV）只注入 ID 不刷访问日志，避免高频噪声淹没关键行。
+
+---
+
 ## 8. 安全策略
 
 ### 8.1 三层安全（热更新）
@@ -834,6 +868,8 @@ curl -X POST "http://127.0.0.1:8080/api/v1/scenecut/live/a?action=stop"
 | 2s | ~2-3s | 默认 |
 | 4s | ~4-5s | 省内存 |
 | `-llhls` | <1s | Low-Latency HLS (CMAF) |
+
+> **H.265/AV1 与 HLS 变体**：MPEG-TS 分片（默认 HLS）只承载 H.264 视频 + MPEG-4 音频，因为 MPEG-TS 没有地方放 H.265/AV1 的参数集。若向 HLS 路径推 H.265 或 AV1，请用 `-fmp4hls`（CMAF 2.0）或 `-llhls`（LL-HLS），否则服务器在构建 muxer 时即报错并给出该提示，不会把 gohlslib 的裸错误透给播放器。
 
 ### 10.3 Nginx 反代
 

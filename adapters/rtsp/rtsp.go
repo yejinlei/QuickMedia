@@ -58,6 +58,7 @@ import (
 	"github.com/yejinlei/quickmedia/kernel/path"
 	"github.com/yejinlei/quickmedia/kernel/registry"
 	"github.com/yejinlei/quickmedia/kernel/stream"
+	"github.com/yejinlei/quickmedia/observability/trace"
 )
 
 // Version is this module's version.
@@ -118,6 +119,7 @@ type Server struct {
 // feeds, and the per-media unpackers that turn RTP into units.
 type pubSession struct {
 	path   string
+	reqID  string
 	src    registry.Source
 	w      stream.StreamWriter
 	media  map[*description.Media]*pubMedia
@@ -411,14 +413,16 @@ func (s *Server) OnRecord(ctx *gortsplib.ServerHandlerOnRecordCtx) (*base.Respon
 // shape the kernel can accept without a protocol-specific backdoor.
 func (s *Server) OnAnnounce(ctx *gortsplib.ServerHandlerOnAnnounceCtx) (*base.Response, error) {
 	remote := ctx.Conn.NetConn().RemoteAddr().String()
-	log.Printf("rtsp: ANNOUNCE %s from %s", pathNameFrom(ctx.Path), remote)
+	path := pathNameFrom(ctx.Path)
+	reqID := trace.NewID()
+	trace.L(s.ctx).Info("rtsp announce",
+		"request_id", reqID, "path", path, "remote", remote)
 	a := &Adapter{remote: remote, srv: s}
 
 	desc := ctx.Description
 	if desc == nil {
 		return &base.Response{StatusCode: base.StatusUnsupportedMediaType}, nil
 	}
-	path := pathNameFrom(ctx.Path)
 	if resp := s.authorizeResponse(ctx.Request, remote, ctx.Path, true); resp != nil {
 		return resp, nil
 	}
@@ -443,6 +447,7 @@ func (s *Server) OnAnnounce(ctx *gortsplib.ServerHandlerOnAnnounceCtx) (*base.Re
 	s.mu.Lock()
 	s.pubs[path] = &pubSession{
 		path:   path,
+		reqID:  reqID,
 		src:    src,
 		w:      a.writer,
 		media:  byMedia,
@@ -487,9 +492,10 @@ func (ps *pubSession) handlePacket(ss *gortsplib.ServerSession, medi *descriptio
 	if err != nil {
 		ps.badPkt++
 		if ps.badPkt <= 10 || ps.badPkt%500 == 0 {
-			log.Printf("rtsp: %s BAD rtp packet %s seq=%d ts=%d marker=%v nalen=%d: %v (bad=%d)",
-				ps.path, pm.track.Codec, pkt.SequenceNumber, pkt.Timestamp, pkt.Marker,
-				len(pkt.Payload), err, ps.badPkt)
+			trace.L(trace.WithID(context.Background(), ps.reqID)).Warn("rtsp bad rtp packet",
+				"media", pm.track.Codec, "seq", pkt.SequenceNumber, "ts", pkt.Timestamp,
+				"marker", pkt.Marker, "nalen", len(pkt.Payload), "err", err,
+				"bad", ps.badPkt)
 		}
 		return
 	}
@@ -511,28 +517,21 @@ func (ps *pubSession) handlePacket(ss *gortsplib.ServerSession, medi *descriptio
 			if !errors.Is(err, stream.ErrCanceled) && !errors.Is(err, stream.ErrEOF) {
 				ps.dropped++
 				if ps.dropped <= 5 || ps.dropped%500 == 0 {
-					log.Printf("rtsp: %s DROPPED unit #%d key=%v nals=%v: %v (dropped=%d)",
-						ps.path, ps.units, u.Key, nalTypes(u.Payload), err, ps.dropped)
+					trace.L(trace.WithID(context.Background(), ps.reqID)).Warn("rtsp dropped unit",
+						"path", ps.path, "unit", ps.units, "key", u.Key,
+						"err", err, "dropped", ps.dropped)
 				}
 			}
 			continue
 		}
 		if pm.track.Kind == stream.KindVideo {
 			ps.units++
-			log.Printf("rtsp: %s IN %s unit #%d bytes=%d key=%v nals=%v seq=%d ts=%d marker=%v",
-				ps.path, u.Codec, ps.units, len(u.Payload), u.Key, nalTypes(u.Payload),
-				pkt.SequenceNumber, pkt.Timestamp, pkt.Marker)
+			trace.L(trace.WithID(context.Background(), ps.reqID)).Debug("rtsp in unit",
+				"path", ps.path, "codec", u.Codec, "unit", ps.units,
+				"bytes", len(u.Payload), "key", u.Key, "seq", pkt.SequenceNumber,
+				"ts", pkt.Timestamp, "marker", pkt.Marker)
 		}
 	}
-}
-
-// nalTypes renders an access unit as a short "type/bytes" list for log lines.
-func nalTypes(payload []byte) string {
-	var out []string
-	for _, n := range container.ParseAU(payload) {
-		out = append(out, fmt.Sprintf("%d/%d", n.Type, len(n.Data)))
-	}
-	return fmt.Sprintf("%v", out)
 }
 
 // instant converts one RTP packet's media clock into an absolute instant.

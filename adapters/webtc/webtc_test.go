@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/yejinlei/quickmedia/container/h264"
+	_ "github.com/yejinlei/quickmedia/container/h265"
 	"github.com/yejinlei/quickmedia/kernel/stream"
 )
 
@@ -268,8 +269,12 @@ func TestSdpTracksRefusesH265(t *testing.T) {
 	b := []byte("v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" +
 		"m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H265/90000\r\n" +
 		"a=fmtp:96 level-id=93\r\na=sendonly\r\na=mid:0\r\n")
-	if _, err := sdpTracks(b); err == nil {
-		t.Fatal("h265 offer was accepted")
+	trks, err := sdpTracks(b)
+	if err != nil {
+		t.Fatalf("h265 offer was rejected: %v", err)
+	}
+	if len(trks) != 1 || trks[0].Codec != codecH265 {
+		t.Fatalf("expected one h265 track, got %+v", trks)
 	}
 }
 
@@ -294,6 +299,18 @@ func TestBuildOutboundAcceptsMainProfile(t *testing.T) {
 		},
 	}}); err != nil {
 		t.Fatalf("a Main-profile H.264 path was rejected: %v", err)
+	}
+}
+
+func TestBuildOutboundAcceptsH265(t *testing.T) {
+	out, err := buildOutbound([]*stream.Track{{
+		Codec: codecH265, Kind: stream.KindVideo, Timescale: h265Rate,
+	}})
+	if err != nil {
+		t.Fatalf("an H.265 path was rejected: %v", err)
+	}
+	if out[codecH265] == nil {
+		t.Fatalf("no h265 outbound track built: %+v", out)
 	}
 }
 

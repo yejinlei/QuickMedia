@@ -17,6 +17,7 @@ import (
 
 	"github.com/yejinlei/quickmedia/container"
 	"github.com/yejinlei/quickmedia/container/h264"
+	"github.com/yejinlei/quickmedia/container/h265"
 	"github.com/yejinlei/quickmedia/kernel/path"
 	"github.com/yejinlei/quickmedia/kernel/registry"
 	"github.com/yejinlei/quickmedia/kernel/stream"
@@ -1055,4 +1056,98 @@ func TestHLSTokenPropagationEndToEnd(t *testing.T) {
 	if strings.Contains(plain, "?") {
 		t.Fatalf("plain playlist leaked query string:\n%s", plain)
 	}
+}
+
+// --- variant × codec guard -------------------------------------------------
+
+// h265Tracks is the track table of an H.265 stream, the codec the MPEG-TS
+// variant of the muxer refuses.
+func h265Tracks() []*stream.Track {
+	return []*stream.Track{
+		{
+			Codec: codecH265, Kind: stream.KindVideo, Timescale: container.Timescale,
+			Params: map[string]string{
+				"vps": hex.EncodeToString(h265.SyntheticVPS()),
+				"sps": hex.EncodeToString(h265.SyntheticSPS()),
+				"pps": hex.EncodeToString(h265.SyntheticPPS()),
+			},
+		},
+	}
+}
+
+// TestNewMuxerRefusesH265OnTS guards the variant × codec combination.
+//
+// The muxer's MPEG-TS variant supports H.264 only; feeding it H.265 (or AV1)
+// makes gohlslib return a bare error from Start, which the adapter used to hand
+// back as a 404 with no pointer at the working form. The guard must fail fast
+// with a message that names the flag the operator needs instead.
+func TestNewMuxerRefusesH265OnTS(t *testing.T) {
+	s := NewServer(nil, Options{})
+	s.SetLowLatency(false)
+	s.SetFMP4(false)
+
+	vt, _, _, _, err := toHLS(h265Tracks())
+	if err != nil {
+		t.Fatalf("toHLS: %v", err)
+	}
+	m, err := s.newMuxer(vt, nil)
+	if err == nil {
+		_ = m.Start()
+		defer m.Close()
+		t.Fatal("MPEG-TS variant accepted an H.265 track")
+	}
+	if !strings.Contains(err.Error(), "MPEG-TS") || !strings.Contains(err.Error(), "-fmp4hls") {
+		t.Fatalf("error does not point at the working form: %v", err)
+	}
+}
+
+// TestNewMuxerAcceptsH265OnFMP4 is the positive counterpoint: the same track
+// builds a muxer once the variant becomes FMP4, which is where the codec is
+// actually supported.
+func TestNewMuxerAcceptsH265OnFMP4(t *testing.T) {
+	s := NewServer(nil, Options{
+		SegmentCount:    4,
+		SegmentDuration: time.Second,
+	})
+	s.SetLowLatency(false)
+	s.SetFMP4(true)
+
+	vt, _, _, _, err := toHLS(h265Tracks())
+	if err != nil {
+		t.Fatalf("toHLS: %v", err)
+	}
+	m, err := s.newMuxer(vt, nil)
+	if err != nil {
+		t.Fatalf("FMP4 variant rejected an H.265 track: %v", err)
+	}
+	if err := m.Start(); err != nil {
+		m.Close()
+		t.Fatalf("FMP4 muxer start: %v", err)
+	}
+	defer m.Close()
+}
+
+// TestNewMuxerAcceptsH264OnTS pins the guard's boundary: the variant × codec
+// combination the adapter has always served must keep working.
+func TestNewMuxerAcceptsH264OnTS(t *testing.T) {
+	s := NewServer(nil, Options{
+		SegmentCount:    4,
+		SegmentDuration: time.Second,
+	})
+	s.SetLowLatency(false)
+	s.SetFMP4(false)
+
+	vt, _, _, _, err := toHLS(testTracks())
+	if err != nil {
+		t.Fatalf("toHLS: %v", err)
+	}
+	m, err := s.newMuxer(vt, nil)
+	if err != nil {
+		t.Fatalf("MPEG-TS variant rejected an H.264 track: %v", err)
+	}
+	if err := m.Start(); err != nil {
+		m.Close()
+		t.Fatalf("MPEG-TS muxer start: %v", err)
+	}
+	defer m.Close()
 }

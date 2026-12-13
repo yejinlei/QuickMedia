@@ -24,6 +24,7 @@ import (
 	"github.com/yejinlei/quickmedia/kernel/path"
 	"github.com/yejinlei/quickmedia/kernel/registry"
 	"github.com/yejinlei/quickmedia/kernel/stream"
+	"github.com/yejinlei/quickmedia/observability/trace"
 )
 
 // ServerConfig configures a RIST listener.
@@ -156,7 +157,13 @@ func (s *Server) handleDatagram(remote *net.UDPAddr, datagram []byte) {
 	if first {
 		if s.cfg.PublishPath != "" {
 			if s.cfg.AuthFunc == nil || s.cfg.AuthFunc("publish", s.cfg.PublishPath, remote.String(), "") {
-				s.handlePublish(remote.String(), s.cfg.PublishPath)
+				// One request id per RIST remote. The session has no stream id
+				// to hang a name on, so the id is the only stable handle across
+				// the session's life.
+				ctx := trace.WithID(s.ctx, trace.NewID())
+				trace.L(ctx).Info("rist session",
+					"path", s.cfg.PublishPath, "remote", remote.String())
+				s.handlePublish(ctx, remote.String(), s.cfg.PublishPath)
 			}
 		}
 	}
@@ -325,7 +332,7 @@ func (a *ristPlayAdapter) sendTS(chunk []byte) error {
 
 // handlePublish runs one RIST publish session: reassembled TS bytes are fed to
 // a demuxer that publishes into the kernel under pathName.
-func (s *Server) handlePublish(remote string, pathName string) {
+func (s *Server) handlePublish(ctx context.Context, remote string, pathName string) {
 	var (
 		w   stream.StreamWriter
 		src *adapters.Session
@@ -333,7 +340,7 @@ func (s *Server) handlePublish(remote string, pathName string) {
 	demux := mpegts.NewDemuxer(
 		func(tracks []*stream.Track) error {
 			pub := &ristPubAdapter{tracks: tracks, remote: remote}
-			so, err := s.mgr.Publish(s.ctx, pub, registry.SinkRequest{
+			so, err := s.mgr.Publish(ctx, pub, registry.SinkRequest{
 				Path:   pathName,
 				Remote: remote,
 			})

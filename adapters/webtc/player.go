@@ -338,6 +338,30 @@ func buildOutbound(trks []*stream.Track) (map[stream.CodecID]*trackOut, error) {
 				trk: trk, pack: pack, codec: codecH264, hz: h264Rate,
 			}
 
+		case codecH265:
+			// HEVC is a draft codec in WebRTC, so Pion has no MimeTypeH265 and the
+			// mime is written as its literal RTP name (RFC 7798). The sender track is
+			// still a static RTP track: the packer is the kernel's H265 one, which
+			// produces single-NAL and FU-49 payloads.
+			pc, err := registry.SelectCodec(codecH265)
+			if err != nil {
+				return nil, err
+			}
+			pack, err := pc.NewRTPPacker()
+			if err != nil {
+				return nil, err
+			}
+			trk, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
+				MimeType: "H265", ClockRate: h265Rate, Channels: 0,
+				SDPFmtpLine: h265Fmtp,
+			}, trackVideo, streamID)
+			if err != nil {
+				return nil, fmt.Errorf("webrtc: h265 track: %w", err)
+			}
+			out[codecH265] = &trackOut{
+				trk: trk, pack: pack, codec: codecH265, hz: h265Rate,
+			}
+
 		case codecOpus:
 			pc, err := registry.SelectCodec(codecOpus)
 			if err != nil {

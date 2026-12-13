@@ -59,6 +59,7 @@ import (
 	"github.com/yejinlei/quickmedia/container/recorder"
 	"github.com/yejinlei/quickmedia/kernel/path"
 	"github.com/yejinlei/quickmedia/kernel/registry"
+	"github.com/yejinlei/quickmedia/observability/trace"
 	"github.com/yejinlei/quickmedia/transport"
 )
 
@@ -122,6 +123,12 @@ type Config struct {
 	QuotaInterval time.Duration
 	// HLSMaxBytes bounds the HLS segment directory. Zero disables it.
 	HLSMaxBytes int64
+	// LogFormat and LogLevel configure the structured logger that trace.Init
+	// installs. LogFormat is "text" (default) or "json"; LogLevel is a slog
+	// level name. RequestID disables request-id correlation when false.
+	LogFormat string
+	LogLevel  string
+	RequestID bool
 }
 
 // LoadConfig applies the defaults and then the flags. An empty address binds an
@@ -191,6 +198,12 @@ func LoadConfig() *Config {
 	flag.IntVar(&c.RecMaxFiles, "rec-max-files", 0, "max files for the recordings directory (0 disables)")
 	flag.DurationVar(&c.QuotaInterval, "quota-interval", time.Minute, "how often the disk quota prunes")
 	flag.StringVar(&hlsMaxBytes, "hls-max-bytes", "", "max bytes for the HLS segment directory (e.g. 2GiB; empty disables)")
+	// Structured logging. A request id is minted per HTTP request and per
+	// non-HTTP session, which is what lets one publisher and every player of
+	// the same path be told apart in the log.
+	flag.StringVar(&c.LogFormat, "log-format", "text", "log format: text or json")
+	flag.StringVar(&c.LogLevel, "log-level", "info", "log level: debug, info, warn, error")
+	flag.BoolVar(&c.RequestID, "request-id", true, "mint and log a per-request correlation id")
 	flag.Parse()
 	if recMaxBytes != "" {
 		n, err := recorder.ParseSize(recMaxBytes)
@@ -406,7 +419,7 @@ func run(c *Config) (runResult, error) {
 	if err != nil {
 		return nilResult, fmt.Errorf("http listener: %w", err)
 	}
-	httpSrv := &http.Server{Handler: compatMiddleware(mux)}
+	httpSrv := &http.Server{Handler: trace.Middleware(compatMiddleware(mux))}
 	go func() {
 		_ = httpSrv.Serve(&httpListener{ln: ln})
 	}()
@@ -609,13 +622,17 @@ func acceptRTMP(ctx context.Context, ln *transport.Listener, mgr *path.Manager, 
 			continue
 		}
 		go func() {
-			if err := rtmp.ServeConnWithAuth(ctx, conn, mgr, func(publish bool, _, remoteAddr, token string) bool {
+			// One request id per RTMP session: the id is minted here and rides
+			// the context into the adapter, so a publisher's log lines carry the
+			// same id as the session that admitted it.
+			connCtx := trace.WithID(ctx, trace.NewID())
+			if err := rtmp.ServeConnWithAuth(connCtx, conn, mgr, func(publish bool, _, remoteAddr, token string) bool {
 				if publish {
 					return sec.CheckPublish(remoteAddr, token)
 				}
 				return sec.CheckPlay(remoteAddr, token)
 			}); err != nil {
-				log.Printf("rtmp: %v", err)
+				trace.L(connCtx).Info("rtmp session ended", "err", err)
 			}
 			_ = conn.Close()
 		}()
@@ -623,7 +640,12 @@ func acceptRTMP(ctx context.Context, ln *transport.Listener, mgr *path.Manager, 
 }
 
 func main() {
-	res, err := run(LoadConfig())
+	c := LoadConfig()
+	if err := trace.Init(os.Stderr, c.LogFormat, c.LogLevel); err != nil {
+		log.Fatal(err)
+	}
+	trace.SetEnabled(c.RequestID)
+	res, err := run(c)
 	if err != nil {
 		log.Fatal(err)
 	}

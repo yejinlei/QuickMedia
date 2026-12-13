@@ -67,6 +67,32 @@ func parseH264Fmtp(f string) h264Fmtp {
 	return out
 }
 
+// parseH265Fmtp pulls VPS, SPS and PPS out of an HEVC fmtp line. All three are
+// base16 and semicolon separated. Unlike H264 a WebRTC publisher is not required
+// to carry them (Chrome sends them in-band on the first IDR), so a missing
+// parameter set is reported as not-ok and the track is accepted empty.
+func parseH265Fmtp(f string) (vps, sps, pps []byte, ok bool) {
+	for _, kv := range strings.Split(f, ";") {
+		k, v, ok := strings.Cut(strings.TrimSpace(kv), "=")
+		if !ok {
+			continue
+		}
+		b, err := hex.DecodeString(strings.TrimSpace(v))
+		if err != nil {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "sprop-vps":
+			vps = b
+		case "sprop-sps":
+			sps = b
+		case "sprop-pps":
+			pps = b
+		}
+	}
+	return vps, sps, pps, vps != nil && sps != nil && pps != nil
+}
+
 // sdpTracks derives the publisher's track table from its offer.
 //
 // It refuses codecs a browser cannot decode, which is the negotiation rule that
@@ -123,6 +149,22 @@ func sdpTracks(offer []byte) ([]*stream.Track, error) {
 				}
 				tracks = append(tracks, &stream.Track{
 					Codec: codecH264, Kind: stream.KindVideo, Timescale: h264Rate,
+					Params: params,
+				})
+				chosen = name
+			case name == "h265":
+				// HEVC reaches the browser over RTP exactly as H264 does, with the
+				// parameter sets carried in-band on the first IDR and, where a
+				// publisher provides them in the fmtp (sprop-vps/sps/pps), taken
+				// from there. The kernel track starts with empty params either way.
+				params := map[string]string{}
+				if vps, sps, pps, ok := parseH265Fmtp(c.Fmtp); ok {
+					params[paramVPS] = hex.EncodeToString(vps)
+					params[paramSPS] = hex.EncodeToString(sps)
+					params[paramPPS] = hex.EncodeToString(pps)
+				}
+				tracks = append(tracks, &stream.Track{
+					Codec: codecH265, Kind: stream.KindVideo, Timescale: h265Rate,
 					Params: params,
 				})
 				chosen = name

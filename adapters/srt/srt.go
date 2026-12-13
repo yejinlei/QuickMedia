@@ -20,6 +20,7 @@ import (
 	"github.com/yejinlei/quickmedia/kernel/path"
 	"github.com/yejinlei/quickmedia/kernel/registry"
 	"github.com/yejinlei/quickmedia/kernel/stream"
+	"github.com/yejinlei/quickmedia/observability/trace"
 )
 
 // Version is this module's version.
@@ -182,16 +183,27 @@ func (s *Server) acceptLoop() {
 				s.mu.Unlock()
 				c.Close()
 			}()
+			// One request id per SRT session. SRT is otherwise the quietest of
+			// the ingest protocols, so the id is the only handle an operator has
+			// on a session that publishes and then goes silent.
+			ctx := trace.WithID(context.Background(), trace.NewID())
+			trace.L(ctx).Info("srt session",
+				"mode", m, "path", p, "remote", c.RemoteAddr().String())
+			var closeErr error
 			if m == "publish" {
-				s.handlePublish(c, p)
+				s.handlePublish(ctx, c, p)
 			} else {
-				s.handlePlay(c, p)
+				s.handlePlay(ctx, c, p)
 			}
+			closeErr = c.Close()
+			trace.L(ctx).Info("srt session ended",
+				"mode", m, "path", p, "remote", c.RemoteAddr().String(),
+				"err", closeErr)
 		}(conn, mode, pathName)
 	}
 }
 
-func (s *Server) handlePublish(conn gosrt.Conn, pathName string) {
+func (s *Server) handlePublish(ctx context.Context, conn gosrt.Conn, pathName string) {
 	var (
 		w   stream.StreamWriter
 		src *adapters.Session
@@ -199,7 +211,7 @@ func (s *Server) handlePublish(conn gosrt.Conn, pathName string) {
 	demux := mpegts.NewDemuxer(
 		func(tracks []*stream.Track) error {
 			pub := &srtPubAdapter{tracks: tracks, remote: conn.RemoteAddr().String()}
-			so, err := s.mgr.Publish(s.ctx, pub, registry.SinkRequest{
+			so, err := s.mgr.Publish(ctx, pub, registry.SinkRequest{
 				Path:   pathName,
 				Remote: conn.RemoteAddr().String(),
 			})
@@ -239,9 +251,9 @@ func (s *Server) handlePublish(conn gosrt.Conn, pathName string) {
 	}
 }
 
-func (s *Server) handlePlay(conn gosrt.Conn, pathName string) {
+func (s *Server) handlePlay(ctx context.Context, conn gosrt.Conn, pathName string) {
 	play := &srtPlayAdapter{conn: conn, remote: conn.RemoteAddr().String()}
-	_, _ = s.mgr.Play(s.ctx, play, registry.SrcRequest{
+	_, _ = s.mgr.Play(ctx, play, registry.SrcRequest{
 		Path:             pathName,
 		Remote:           conn.RemoteAddr().String(),
 		SubscribeTimeout: 5 * time.Second,
@@ -296,7 +308,7 @@ func DialPullWithCallback(ctx context.Context, mgr *path.Manager, remoteAddr, st
 		conn.Close()
 	}()
 	s := &Server{mgr: mgr, ctx: ctx}
-	s.handlePublish(conn, localPath)
+	s.handlePublish(ctx, conn, localPath)
 	return nil
 }
 

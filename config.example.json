@@ -11,5 +11,8 @@
   "rec_max_bytes": "8GiB",
   "rec_max_files": 500,
   "hls_max_bytes": "2GiB",
-  "quota_interval": "1m"
+  "quota_interval": "1m",
+  "log_format": "text",
+  "log_level": "info",
+  "request_id": true
 }

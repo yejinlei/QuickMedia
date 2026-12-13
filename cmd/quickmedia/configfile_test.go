@@ -22,7 +22,10 @@ func TestApplyConfigFile(t *testing.T) {
   "rec_max_bytes": "8GiB",
   "rec_max_files": 500,
   "hls_max_bytes": "2GiB",
-  "quota_interval": "30s"
+  "quota_interval": "30s",
+  "log_format": "json",
+  "log_level": "debug",
+  "request_id": false
 }`
 	if err := os.WriteFile(fp, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
@@ -42,6 +45,9 @@ func TestApplyConfigFile(t *testing.T) {
 	}
 	if c.QuotaInterval != 30*time.Second {
 		t.Fatalf("quota interval = %v, want 30s", c.QuotaInterval)
+	}
+	if c.LogFormat != "json" || c.LogLevel != "debug" || c.RequestID {
+		t.Fatalf("log config = format %q level %q request-id %v", c.LogFormat, c.LogLevel, c.RequestID)
 	}
 }
 

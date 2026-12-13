@@ -499,7 +499,12 @@ func (s *Server) build(name string, trks []*stream.Track, sub stream.Subscriptio
 		sub.Cancel()
 		return nil, err
 	}
-	e := &muxEntry{muxer: s.newMuxer(vt, at), vt: vt, at: at, sps: sps, pps: pps}
+	muxer, err := s.newMuxer(vt, at)
+	if err != nil {
+		sub.Cancel()
+		return nil, err
+	}
+	e := &muxEntry{muxer: muxer, vt: vt, at: at, sps: sps, pps: pps}
 	if err := e.muxer.Start(); err != nil {
 		sub.Cancel()
 		return nil, fmt.Errorf("hls: muxer start: %w", err)
@@ -554,7 +559,7 @@ func (s *Server) teardown(name string) {
 // HLS: it does not emit partial segments, and a muxer that refuses to start
 // over a configuration this adapter never asked for would make every request a
 // 404 with no way to diagnose it from the server side.
-func (s *Server) newMuxer(vt, at *gohlslib.Track) *gohlslib.Muxer {
+func (s *Server) newMuxer(vt, at *gohlslib.Track) (*gohlslib.Muxer, error) {
 	tracks := make([]*gohlslib.Track, 0, 2)
 	if vt != nil {
 		tracks = append(tracks, vt)
@@ -570,6 +575,28 @@ func (s *Server) newMuxer(vt, at *gohlslib.Track) *gohlslib.Muxer {
 	} else if s.fmp4 {
 		variant = gohlslib.MuxerVariantFMP4
 	}
+	if variant == gohlslib.MuxerVariantMPEGTS {
+		for _, t := range tracks {
+			if !t.Codec.IsVideo() {
+				continue
+			}
+			// The muxer's MPEG-TS variant refuses H.265, HEVC and AV1 because
+			// MPEG-TS has no room for their parameter sets: it derives them from
+			// the codec object at Start, and both H.265 and AV1 put theirs
+			// in-band. Rather than let the library's bare error reach the player,
+			// fail fast here with a pointer at the working form. Low-Latency wins
+			// over FMP4 when both are set, so the suggestion follows that order.
+			if _, ok := t.Codec.(*codecs.H264); !ok {
+				suggestion := "-fmp4hls"
+				if s.lowLatency {
+					suggestion = "-llhls"
+				}
+				return nil, fmt.Errorf(
+					"hls: the MPEG-TS variant of HLS supports H.264 video only; %s is not supported by it, use %s (fMP4/CMAF) for H.265, HEVC or AV1",
+					codecName(t.Codec), suggestion)
+			}
+		}
+	}
 	return &gohlslib.Muxer{
 		Tracks:             tracks,
 		Variant:            variant,
@@ -577,6 +604,23 @@ func (s *Server) newMuxer(vt, at *gohlslib.Track) *gohlslib.Muxer {
 		SegmentMinDuration: s.segDur,
 		PartMinDuration:    partDur,
 		Directory:          s.dir,
+	}, nil
+}
+
+// codecName reports a codec's name for an error message, so an operator sees
+// "h265" rather than a pointer to a library struct.
+func codecName(c codecs.Codec) string {
+	switch c.(type) {
+	case *codecs.H264:
+		return "h264"
+	case *codecs.H265:
+		return "h265"
+	case *codecs.AV1:
+		return "av1"
+	case *codecs.MPEG4Audio:
+		return "aac"
+	default:
+		return "an unknown codec"
 	}
 }
 

@@ -31,6 +31,11 @@ type FileConfig struct {
 	RecMaxFiles   *int   `json:"rec_max_files,omitempty"`
 	HLSMaxBytes   string `json:"hls_max_bytes,omitempty"`
 	QuotaInterval string `json:"quota_interval,omitempty"`
+	// LogFormat is "text" (default) or "json"; LogLevel is a slog level name;
+	// RequestID disables per-request correlation when false.
+	LogFormat string `json:"log_format,omitempty"`
+	LogLevel  string `json:"log_level,omitempty"`
+	RequestID *bool  `json:"request_id,omitempty"`
 }
 
 // applyConfigFile loads a JSON config file into c.
@@ -96,6 +101,15 @@ func applyConfigFile(path string, c *Config) error {
 			return fmt.Errorf("quota_interval: %w", err)
 		}
 		c.QuotaInterval = d
+	}
+	if fc.LogFormat != "" {
+		c.LogFormat = fc.LogFormat
+	}
+	if fc.LogLevel != "" {
+		c.LogLevel = fc.LogLevel
+	}
+	if fc.RequestID != nil {
+		c.RequestID = *fc.RequestID
 	}
 	return nil
 }

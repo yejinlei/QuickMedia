@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -48,6 +49,34 @@ func extractAVCCParameterSets(au []byte) (sps, pps []byte, ok bool) {
 		}
 	}
 	return sps, pps, sps != nil && pps != nil
+}
+
+// extractHEVCParameterSets scans a length-prefixed HEVC access unit for the
+// VPS (NAL 32), SPS (33) and PPS (34). A publisher without sprop-vps/sps/pps
+// in the offer carries all three inline before the first IDR, which is the
+// common case.
+func extractHEVCParameterSets(au []byte) (vps, sps, pps []byte, ok bool) {
+	for len(au) >= 4 {
+		n := int(binary.BigEndian.Uint32(au[:4]))
+		au = au[4:]
+		if n <= 0 || n > len(au) {
+			return nil, nil, nil, false
+		}
+		nal := au[:n]
+		au = au[n:]
+		if len(nal) < 2 {
+			continue
+		}
+		switch nal[0] & 0x1F {
+		case 32:
+			vps = append([]byte(nil), nal...)
+		case 33:
+			sps = append([]byte(nil), nal...)
+		case 34:
+			pps = append([]byte(nil), nal...)
+		}
+	}
+	return vps, sps, pps, vps != nil && sps != nil && pps != nil
 }
 
 // --- session ---------------------------------------------------------------
@@ -119,6 +148,15 @@ func (ps *publisherSession) Err() error { return ps.err }
 // Close tears the session down. It is idempotent.
 func (ps *publisherSession) Close() { ps.end(nil) }
 
+// hasParameterSets reports whether a track already carries the parameter sets
+// its codec needs. H264 needs SPS and PPS; H265 needs VPS too.
+func hasParameterSets(t *stream.Track) bool {
+	if t.Codec == codecH265 {
+		return t.Param(paramVPS) != "" && t.Param(paramSPS) != "" && t.Param(paramPPS) != ""
+	}
+	return t.Param(paramSPS) != "" && t.Param(paramPPS) != ""
+}
+
 // --- negotiation -----------------------------------------------------------
 
 // negotiateRecv runs the WHIP answer, creating a recvonly transceiver per
@@ -131,7 +169,7 @@ func (ps *publisherSession) negotiateRecv(trks []*stream.Track, offer []byte) er
 	ps.pc = pc
 
 	for _, t := range trks {
-		if t.Codec == codecH264 {
+		if t.Kind == stream.KindVideo {
 			if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
 				return fmt.Errorf("webrtc: video transceiver: %w", err)
 			}
@@ -191,7 +229,7 @@ func (ps *publisherSession) bind(trks []*stream.Track) error {
 		}
 		ps.tracks[t.Codec] = &trackIn{
 			id: t.ID, codec: t.Codec, kind: t.Kind, up: up, track: t,
-			gotPS: t.Param(paramSPS) != "" && t.Param(paramPPS) != "",
+			gotPS: hasParameterSets(t),
 		}
 	}
 	return nil
@@ -235,6 +273,13 @@ func (ps *publisherSession) ingest(tr *webrtc.TrackRemote, ti *trackIn) {
 					ti.track.SetParam(paramPPS, hex.EncodeToString(pps))
 					ti.gotPS = true
 				}
+			} else if ti.codec == codecH265 && !ti.gotPS {
+				if vps, sps, pps, ok := extractHEVCParameterSets(u.Payload); ok {
+					ti.track.SetParam(paramVPS, hex.EncodeToString(vps))
+					ti.track.SetParam(paramSPS, hex.EncodeToString(sps))
+					ti.track.SetParam(paramPPS, hex.EncodeToString(pps))
+					ti.gotPS = true
+				}
 			}
 			// No Release here: WriteUnit takes the reference on every path,
 			// success included.
@@ -253,13 +298,18 @@ func (ps *publisherSession) ingest(tr *webrtc.TrackRemote, ti *trackIn) {
 
 // trackCodec maps a remote track to the codec id it carries.
 //
-// The kind is used rather than the MIME type because the kind is what the
-// offer's media line is, and it is stable across payload types.
+// The MIME type is consulted rather than the kind, because the kind alone
+// cannot distinguish H264 from H265: both are RTPCodecTypeVideo. A track
+// created by the browser carries its negotiated codec, so the MIME type is
+// stable and reliable across payload types.
 func trackCodec(tr *webrtc.TrackRemote) stream.CodecID {
-	switch tr.Kind() {
-	case webrtc.RTPCodecTypeVideo:
+	switch {
+	case strings.Contains(strings.ToLower(tr.Codec().RTPCodecCapability.MimeType), "h265"),
+		strings.Contains(strings.ToLower(tr.Codec().RTPCodecCapability.MimeType), "hevc"):
+		return codecH265
+	case tr.Kind() == webrtc.RTPCodecTypeVideo:
 		return codecH264
-	case webrtc.RTPCodecTypeAudio:
+	case tr.Kind() == webrtc.RTPCodecTypeAudio:
 		return codecOpus
 	}
 	return ""

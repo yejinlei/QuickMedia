@@ -356,10 +356,11 @@ flowchart LR
 | **RTMP / RTMPS** | 支持 | 支持 | `:1935` | 已挂载；基于 `gortmplib`，证书配置后同端口启用 RTMPS |
 | **HTTP-FLV** | — | 支持 | `/<path>.flv` | 已挂载；HTTP GET 长连接，FLV tag 直出 |
 | **WS-FLV** | — | 支持 | `ws://host:8080/<path>.flv` | 已挂载；与 HTTP-FLV 共用处理器，按 Upgrade 区分 |
-| **HLS** | — | 支持 | `/live/<path>/index.m3u8` | 已挂载；默认 MPEG-TS 切片，Path 级共享 Muxer |
-| **LL-HLS** | — | 支持 | 同上，启动加 `-llhls` | fMP4/CMAF、200ms part；实际兼容性需以播放器与端到端测试为准 |
+| **HLS** | — | 支持 | `/live/<path>/index.m3u8` | 已挂载；默认 MPEG-TS 切片（仅 H.264 视频 + MPEG-4 音频），Path 级共享 Muxer |
+| **LL-HLS** | — | 支持 | 同上，启动加 `-llhls` | fMP4/CMAF、200ms part；接受 H.265/AV1；实际兼容性需以播放器与端到端测试为准 |
+| **HLS (fMP4)** | — | 支持 | 同上，启动加 `-fmp4hls` | CMAF 2.0 分片；接受 H.265/AV1（MPEG-TS 变体仅 H.264，遇 H.265/AV1 会快速失败并提示切换变体） |
 | **WebRTC WHIP** | 支持 | — | `POST /whip?path=...` | 已挂载；基于 Pion，SDP 一次往返，非 trickle ICE |
-| **WebRTC WHEP** | — | 支持 | `POST /whep?path=...` | 已挂载；面向 H.264 + Opus，无隐式转码；B 帧 H.264、H.265 会按协商拒绝 |
+| **WebRTC WHEP** | — | 支持 | `POST /whep?path=...` | 已挂载；面向 H.264/H.265 + Opus，无隐式转码；B 帧 H.264 会按协商拒绝；H.265 已实现但未端到端验证 |
 | **SRT** | 支持 | 支持 | UDP `:9000`，`streamid=publish\|read:<path>` | Listener 已挂载；基于 `gosrt`，MPEG-TS over SRT、ARQ、可选加密与鉴权 |
 | **SRT Caller 拉流** | 支持主动回源 | — | `/api/v1/pulls` | 动态任务、自动重连，无需外部 FFmpeg |
 | **UDP MPEG-TS** | 支持 | — | `/api/v1/pulls` 创建 `udp://...` 任务；也可调用 `StartUDPReceiver` | 支持 UDP 接收、TS 解复用和 H.264/H.265/AAC 转 `Unit` |
@@ -378,7 +379,7 @@ flowchart LR
 | 编解码器 / 格式 | 当前主要落点 | 需要注意的边界 |
 | :--- | :--- | :--- |
 | **H.264 / AVC** | RTSP、RTMP、FLV、TS、RTP、fMP4、WebRTC、HLS | 最完整的跨协议链路；WebRTC 对 B 帧有限制 |
-| **H.265 / HEVC** | `container/h265`、TS 解复用、RTP/容器相关模块 | 并非所有协议适配器都已接通；RTSP/RTMP/WebRTC 的支持不能仅凭存在 `h265` 包推断 |
+| **H.265 / HEVC** | `container/h265`、TS 解复用、WebRTC(WHIP/WHEP) 协商与收发、HLS(fMP4/LL-HLS) | WebRTC 收发与 HLS fMP4 变体已接通（WebRTC 尚未经真实浏览器端到端验证）；RTSP/RTMP/RTMP-over-WebSocket 未接通，不能仅凭存在 `h265` 包推断 |
 | **AAC** | RTSP、RTMP、FLV、TS、ADTS、RTP | 参数主要保存在 `Track.Params`；WebRTC 不直接使用 AAC |
 | **Opus** | `container/opus`（Ogg/RFC 7845）、WebRTC | WebRTC 音频优先 Opus；AAC→Opus 工具依赖外部 FFmpeg 子进程，当前 WebRTC 协商路径注明“无隐式转码” |
 | **Enhanced-RTMP** | `container/ertmp.go` 提供扩展头、FourCC（H.265 `hvc1`、AV1 `av01`、VP9 `vp09`）解析/构建辅助 | 这些常量和工具不等于 RTMP 适配器已完成所有现代编码的端到端协商与传输 |
@@ -511,6 +512,42 @@ flowchart LR
 - **磁盘配额**（`container/recorder/quota.go`）：`DiskQuota` 对每个注册目录做字节+文件数双上限修剪，`os.ReadDir` 收集 → 按 mtime oldest-first 排序 → **从最新往回贪心保留**，超限即删最旧；`grace`（默认 60s）内 mtime 的文件视为正在写（ffmpeg 段/滚动录像只在关闭时才有最终 mtime），**永不删除**；`Run(ctx)` 按 interval 定时扫描（启动即一次），`Prune()` 幂等且可被管理端点显式调用；遥测 `QuotaStats` 反映修剪**后**的存量（`kept`/`keptTotal`），避免显示"已修剪但仍超限"的矛盾。接线在 `cmd/quickmedia/quota.go`：`startDiskQuota` 在三个 cap 全为 0 时返回 nil（**默认部署零改动**），`quotaProvider` 注入 `/metrics`，admin 门控 `/api/v1/quota` 暴露 GET（水位）/ POST（强制修剪）。
 - **背压可观测**（`kernel/path/path.go`）：`PathStats.UnitsBackpressured` = `subscriberLoss()` 遍历 `p.subs` 求和 `SubscriptionStats.UnitsDropped`（来自 `ring.Dropped()`），把订阅者环溢出/丢弃策略的**订阅侧**丢失汇聚到 path 级；`PathStats.SubscribersEvicted` 用 `atomic.Uint64` 在 `BroadcastUnit` 驱逐循环里按 `Reason()==CancelRingFull` 精确计数，**排除主动取消**，避免把普通 teardown 混进背压告警。重连退避 `kernel/path/reconnect.go` 的 `ReconnectPolicy` 是纯值指数+jitter，无共享状态。
 - **Grafana 仪表盘**（`deploy/grafana-dashboard.json`）：schema 39，12 面板，Prometheus 数据源变量 `${DS_PROMETHEUS}`，模板变量 `instance`/`path`（`label_values`），覆盖吞吐/带宽/丢帧/会话/场景/配额全维度，`deploy/prometheus.yml` 的 `job: quickmedia` 对齐。
+
+### 6.2 日志与请求级链路追踪（`observability/trace`）
+
+**原则：`kernel/` 零依赖、`adapters/` 可感知、`cmd/` 装配。** `observability/trace` 只依赖标准库（`log/slog`），因此 `kernel/` 即便未来需要记录，也不会反向依赖具体协议——这保持了第 1 节"协议无关内核"的硬约束。
+
+```mermaid
+flowchart LR
+    subgraph HTTP["HTTP 入口 (cmd/quickmedia)"]
+        MW["trace.Middleware<br/>mint/reuse request_id<br/>echo X-Request-Id"]
+        MUX["http.ServeMux<br/>/live /dash /whep /api"]
+    end
+    subgraph NONHTTP["非 HTTP 入口 (adapters)"]
+        RTSP["rtsp OnAnnounce"]
+        SRT["srt session"]
+        RIST["rist datagram"]
+        RTMP["rtmp session"]
+    end
+    subgraph K["kernel/path<br/>mgr.Publish / mgr.Play"]
+        PUB["SinkRequest"]
+    end
+    MW --> MUX
+    RTSP --> PUB
+    SRT --> PUB
+    RIST --> PUB
+    RTMP --> PUB
+    KERN["kernel/stream<br/>Unit + ctx"] --> MEDIA["media plane"]
+    PUB --> KERN
+    TRACE["observability/trace<br/>L(ctx).Info/..."]
+    KERN --> TRACE
+    style TRACE fill:#99cc99
+```
+
+- **入口**：HTTP 侧 `trace.Middleware` 包裹整个 `ServeMux`（`compatMiddleware` 之外层），每次请求 `mint` 或复用入站 `X-Request-Id`，注入 `context` 并在响应头回显；控制面路径（`/api/*`、`/metrics`、`/_cluster`、`/moq`）记录访问日志，媒体面只注入 ID 不刷日志（高频噪声控制）。非 HTTP 侧：RTSP `OnAnnounce`、RTMP `acceptRTMP` 的每连接 goroutine、SRT `acceptLoop` 的每会话 goroutine、RIST `handleDatagram` 的首包，各自 mint 一个 `request_id` 并随会话生命周期传播。
+- **传播**：`request_id` 通过 `trace.WithID(ctx, id)` 存入 `context`，`mgr.Publish/Play` 收到的 `ctx` 即携带该 ID，最终由 `trace.L(ctx)` 输出——发布端（RTSP/RTMP/SRT/RIST）与拉流端（HLS/WebRTC/FLV）的日志因此共享同一 `request_id`，可跨协议链路串联。
+- **配置**：`-log-format`（text/json）、`-log-level`（slog 级别）、`-request-id`（关闭时 `WithID`/`Middleware` 均为 no-op，热路径零开销）。标准库 `log` 被重定向到同一 `slog` 处理器，历史 `log.Printf` 调用点自动并入统一输出。
+- **装配**：`trace.Init(os.Stderr, ...)` 在 `main()` 中 `run(c)` 之前调用；`trace.SetEnabled(c.RequestID)` 同步开关。
 
 ---
 
