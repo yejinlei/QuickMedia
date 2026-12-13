@@ -7,5 +7,9 @@
   "cluster_peers": "127.0.0.1:8081",
   "security_file": "./security.json",
   "stun_server": "stun:127.0.0.1:3478",
-  "ll_hls": false
+  "ll_hls": false,
+  "rec_max_bytes": "8GiB",
+  "rec_max_files": 500,
+  "hls_max_bytes": "2GiB",
+  "quota_interval": "1m"
 }

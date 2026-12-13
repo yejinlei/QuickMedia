@@ -190,7 +190,13 @@ func TestBroadcastEvictsStalledSubscriberOnly(t *testing.T) {
 		u.Release()
 	}
 
-	waitFor(t, 5*time.Second, func() bool { return stalled.Canceled() })
+	// Wait for the eviction to be fully observed, not just for the cancel flag:
+	// Canceled() and Reason() are set in a fixed order inside Close, but a
+	// polling loop can observe the flag before the reason store is visible, and
+	// the reason is what this regression actually asserts.
+	waitFor(t, 5*time.Second, func() bool {
+		return stalled.Reason() == stream.CancelRingFull
+	})
 	if got := stalled.Reason(); got != stream.CancelRingFull {
 		t.Fatalf("stalled subscriber reason = %v, want %v", got, stream.CancelRingFull)
 	}

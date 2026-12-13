@@ -140,6 +140,10 @@ QuickMedia 的配置有两种方式：命令行 flag（优先级高）和 JSON �
 | `-scenecut` | （空） | 逗号分隔路径，对其做场景切分（空禁用） |
 | `-scenecut-threshold` | `4s` | 关键帧 PTS 间隔超过该值判定为场景切换 |
 | `-scenecut-max` | `5m` | 单段最长时长硬上限（静态画面也强制切段） |
+| `-rec-max-bytes` | `0` | 录像目录最大字节数（如 `8GiB`）；`0` 禁用 |
+| `-rec-max-files` | `0` | 录像目录最大文件数；`0` 禁用 |
+| `-hls-max-bytes` | `0` | HLS 段目录最大字节数（仅 `-hlsdir` 非空时生效）；`0` 禁用 |
+| `-quota-interval` | `1m` | 磁盘配额修剪扫描间隔 |
 
 ### 2.2 JSON 配置文件
 
@@ -168,6 +172,12 @@ QuickMedia 的配置有两种方式：命令行 flag（优先级高）和 JSON �
   "retain_window":    "5s",           // -retain
   "heartbeat":        "10s",          // -heartbeat
   "record_dir":       "./recordings", // -recdir
+
+  // === 磁盘配额 ===
+  "rec_max_bytes":  "8GiB",           // -rec-max-bytes  字节上限（支持 KB/MiB/GiB 等）
+  "rec_max_files":  500,              // -rec-max-files  文件数上限
+  "hls_max_bytes":  "2GiB",           // -hls-max-bytes  HLS 段目录字节上限
+  "quota_interval": "1m",             // -quota-interval 修剪扫描间隔
 
   // === WebRTC ===
   "stun_server":      "",             // -stun
@@ -695,6 +705,53 @@ curl -s http://127.0.0.1:18080/metrics | grep scenecut
 ```
 
 片段写于 `<recdir>/scenes/<path>/scene-NNNN.mp4`（每个 path 独立子目录，命名互不冲突）。
+
+### 7.9 磁盘配额（HLS / DVR 防写满）
+
+**问题**：一台一直录像/切分的机器最终会写满磁盘，且失败模式是静默的——HLS 继续写段、DVR 继续滚动，没人知道盒子没空间了。磁盘配额按**字节 + 文件数双上限**定期修剪，oldest-first 删最旧保最新。
+
+```bash
+./quickmedia -recdir /data/recordings \
+  -rec-max-bytes 8GiB -rec-max-files 500 \
+  -hls-max-bytes 2GiB -quota-interval 1m
+
+# 查看水位（bytes / max_bytes，1.0 = 满）
+curl http://127.0.0.1:18080/api/v1/quota
+
+# 立即强制修剪（不等下一个 tick，运维动作，admin 门控）
+curl -X POST http://127.0.0.1:18080/api/v1/quota
+```
+
+关键行为：
+- **grace 保护**：mtime 在 60s 内的文件视为"正在写"（ffmpeg 段/滚动录像只在关闭时才有最终 mtime），**永不删除**。
+- **只删旧文件**：oldest-first + 从最新往回贪心保留，超配额时删掉的是最旧媒体。
+- **遥测反映修剪后状态**：`files`/`bytes` 是修剪后的存量，不显示"已修剪但仍超限"的矛盾。
+- **默认零改动**：任一 cap 未配置即该维度不启用；全部未配置则配额整体关闭，不起 goroutine。
+
+指标：`quickmedia_quota_files{dir}`、`quickmedia_quota_bytes{dir}`、`quickmedia_quota_watermark{dir}`、`quickmedia_quota_removed_total{dir}`。
+
+### 7.10 背压可观测
+
+**问题**：慢消费者拖垮直播。丢帧不再只算发布侧，订阅者环溢出与丢弃策略的**订阅侧**丢失被逐路径汇聚，慢消费者驱逐单独计数。
+
+```bash
+curl -s http://127.0.0.1:18080/metrics | grep -E 'backpressured|evicted'
+# quickmedia_path_units_backpressured_total{path="live/a"} 42
+# quickmedia_path_subscribers_evicted_total{path="live/a"} 1
+```
+
+- `quickmedia_path_units_backpressured_total{path}`：订阅者因环满/丢弃策略丢失的单元数。
+- `quickmedia_path_subscribers_evicted_total{path}`：背压策略驱逐的订阅者数（只计 `CancelRingFull`，不含主动取消）。
+- 重连退避采用指数 + jitter（`ReconnectPolicy`），避免 N 个适配器同时重试的惊群。
+
+### 7.11 Grafana 仪表盘
+
+`deploy/grafana-dashboard.json`（schema 39，12 面板）一键导入。配置 Prometheus 数据源变量 `${DS_PROMETHEUS}`，模板变量 `instance` / `path` 支持多实例与多路径下拉。
+
+```bash
+# Grafana → Dashboards → Import → Upload deploy/grafana-dashboard.json
+# 选择 Prometheus 数据源，Dashboard 即自动填充 12 个面板。
+```
 
 ---
 

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yejinlei/quickmedia/kernel/stream"
@@ -71,6 +72,15 @@ type PathStats struct {
 	Tracks       []*stream.Track
 	HasPublisher bool
 	RetainUntil  time.Time
+
+	// UnitsBackpressured is the number of units a subscriber never read
+	// because its own ring overflowed or the drop policy discarded them.
+	// It is aggregated across subscribers so the operator can see loss that
+	// stays inside the kernel rather than being pushed onto the publisher.
+	UnitsBackpressured uint64
+	// SubscribersEvicted is how many subscribers the back-pressure policy has
+	// dropped since the path was created.
+	SubscribersEvicted uint64
 }
 
 // KeyTap is a non-blocking bypass observer for keyframe units.
@@ -118,6 +128,12 @@ type Path struct {
 
 	tapMu sync.Mutex
 	taps  map[KeyTap]struct{}
+
+	// evicted counts subscribers dropped by the back-pressure policy, so the
+	// control plane can distinguish policy evictions from publisher-side drops.
+	// It is incremented exactly where a subscriber is removed for ring-full, so
+	// the metric tracks the real loss cause rather than a derived guess.
+	evicted atomic.Uint64
 }
 
 func NewPath(name string, cfg *Config) *Path {
@@ -349,6 +365,13 @@ func (p *Path) BroadcastUnit(u *stream.Unit) {
 		// reader, which is what makes a load test read one subscriber too many.
 		p.RemoveSubscriber(sub)
 		sub.Close(stream.CancelRingFull)
+		// Count only the ones dropped for being slow, not ones that were
+		// already canceled: the latter are a client choosing to leave, and
+		// counting them would inflate the back-pressure signal with ordinary
+		// teardown traffic.
+		if sub.Reason() == stream.CancelRingFull {
+			p.evicted.Add(1)
+		}
 	}
 
 	// KeyTap bypass: mirror keyframe units to every tap without ever blocking
@@ -468,7 +491,24 @@ func (p *Path) Stats() PathStats {
 	}
 	p.mu.Unlock()
 	st.Subscribers = p.Subscribers()
+	st.UnitsBackpressured = p.subscriberLoss()
+	st.SubscribersEvicted = p.evicted.Load()
 	return st
+}
+
+// subscriberLoss sums the units every subscriber's ring has discarded. It is
+// the subscriber-side loss that BroadcastUnit never sees: the publisher fed the
+// unit into the fan-out, so the publisher's counters cannot show it, but the
+// unit was dropped before any client read it. Without this aggregate the path
+// metric would report zero loss for a path whose only consumers were slow.
+func (p *Path) subscriberLoss() uint64 {
+	p.subMu.Lock()
+	defer p.subMu.Unlock()
+	var total uint64
+	for sub := range p.subs {
+		total += sub.Stats().UnitsDropped
+	}
+	return total
 }
 
 // cloneTracksWithParams snapshots tracks and their mutable codec parameter

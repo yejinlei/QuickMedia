@@ -5,7 +5,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"time"
+
+	"github.com/yejinlei/quickmedia/container/recorder"
 )
 
 // FileConfig is the JSON configuration file schema loaded via -config.
@@ -20,6 +24,13 @@ type FileConfig struct {
 	SecurityFile  string `json:"security_file,omitempty"`
 	STUNServer    string `json:"stun_server,omitempty"`
 	LowLatencyHLS *bool  `json:"ll_hls,omitempty"`
+	// RecMaxBytes bounds the recordings directory by usage (e.g. "8GiB"; empty
+	// disables). RecMaxFiles bounds it by file count. HLSMaxBytes bounds the HLS
+	// segment directory. QuotaInterval is how often the pruning scanner runs.
+	RecMaxBytes   string `json:"rec_max_bytes,omitempty"`
+	RecMaxFiles   *int   `json:"rec_max_files,omitempty"`
+	HLSMaxBytes   string `json:"hls_max_bytes,omitempty"`
+	QuotaInterval string `json:"quota_interval,omitempty"`
 }
 
 // applyConfigFile loads a JSON config file into c.
@@ -61,6 +72,30 @@ func applyConfigFile(path string, c *Config) error {
 	}
 	if fc.LowLatencyHLS != nil {
 		c.LowLatencyHLS = *fc.LowLatencyHLS
+	}
+	if fc.RecMaxBytes != "" {
+		n, err := recorder.ParseSize(fc.RecMaxBytes)
+		if err != nil {
+			return fmt.Errorf("rec_max_bytes: %w", err)
+		}
+		c.RecMaxBytes = n
+	}
+	if fc.RecMaxFiles != nil {
+		c.RecMaxFiles = *fc.RecMaxFiles
+	}
+	if fc.HLSMaxBytes != "" {
+		n, err := recorder.ParseSize(fc.HLSMaxBytes)
+		if err != nil {
+			return fmt.Errorf("hls_max_bytes: %w", err)
+		}
+		c.HLSMaxBytes = n
+	}
+	if fc.QuotaInterval != "" {
+		d, err := time.ParseDuration(fc.QuotaInterval)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("quota_interval: %w", err)
+		}
+		c.QuotaInterval = d
 	}
 	return nil
 }

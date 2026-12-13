@@ -56,6 +56,7 @@ import (
 	"github.com/yejinlei/quickmedia/adapters/srt"
 	"github.com/yejinlei/quickmedia/adapters/webtc"
 	"github.com/yejinlei/quickmedia/cluster"
+	"github.com/yejinlei/quickmedia/container/recorder"
 	"github.com/yejinlei/quickmedia/kernel/path"
 	"github.com/yejinlei/quickmedia/kernel/registry"
 	"github.com/yejinlei/quickmedia/transport"
@@ -113,6 +114,14 @@ type Config struct {
 	SceneCutPaths     string
 	SceneCutThreshold time.Duration
 	SceneCutMax       time.Duration
+	// RecMaxBytes and RecMaxFiles bound the recordings directory by disk usage
+	// and file count. Zero disables that dimension. QuotaInterval is how often
+	// the pruning scanner runs.
+	RecMaxBytes   int64
+	RecMaxFiles   int
+	QuotaInterval time.Duration
+	// HLSMaxBytes bounds the HLS segment directory. Zero disables it.
+	HLSMaxBytes int64
 }
 
 // LoadConfig applies the defaults and then the flags. An empty address binds an
@@ -174,7 +183,29 @@ func LoadConfig() *Config {
 	flag.StringVar(&c.SceneCutPaths, "scenecut", "", "comma-separated paths to run scene segmentation on (empty disables)")
 	flag.DurationVar(&c.SceneCutThreshold, "scenecut-threshold", 4*time.Second, "keyframe PTS gap that declares a scene cut")
 	flag.DurationVar(&c.SceneCutMax, "scenecut-max", 5*time.Minute, "hard ceiling on a scene segment length")
+	// Disk quota: without a cap a box that records all day will eventually fill
+	// its volume. These flags bound the recordings and HLS segment directories
+	// by usage and count, pruning oldest-first on an interval.
+	var recMaxBytes, hlsMaxBytes string
+	flag.StringVar(&recMaxBytes, "rec-max-bytes", "", "max bytes for the recordings directory (e.g. 8GiB; empty disables)")
+	flag.IntVar(&c.RecMaxFiles, "rec-max-files", 0, "max files for the recordings directory (0 disables)")
+	flag.DurationVar(&c.QuotaInterval, "quota-interval", time.Minute, "how often the disk quota prunes")
+	flag.StringVar(&hlsMaxBytes, "hls-max-bytes", "", "max bytes for the HLS segment directory (e.g. 2GiB; empty disables)")
 	flag.Parse()
+	if recMaxBytes != "" {
+		n, err := recorder.ParseSize(recMaxBytes)
+		if err != nil {
+			log.Fatalf("parse -rec-max-bytes: %v", err)
+		}
+		c.RecMaxBytes = n
+	}
+	if hlsMaxBytes != "" {
+		n, err := recorder.ParseSize(hlsMaxBytes)
+		if err != nil {
+			log.Fatalf("parse -hls-max-bytes: %v", err)
+		}
+		c.HLSMaxBytes = n
+	}
 	if configFile != "" {
 		if err := applyConfigFile(configFile, c); err != nil {
 			log.Fatalf("load config %s: %v", configFile, err)
@@ -472,6 +503,27 @@ func run(c *Config) (runResult, error) {
 		mux.Handle("/api/v1/scenecut/", sec.AdminMiddleware(http.HandlerFunc(sceneMgr.handleSceneCutAPI)))
 		mux.Handle("/api/v1/scenecut", sec.AdminMiddleware(http.HandlerFunc(sceneMgr.handleSceneCutAPI)))
 	}
+
+	// The disk quota bounds the recordings and HLS segment directories by bytes
+	// and file count, pruning oldest-first on an interval. It is an operational
+	// guard against a volume filling silently: without it a box that records all
+	// day eventually exhausts disk and every new segment write starts failing.
+	// It is disabled (quota == nil) when no cap is configured, so the default
+	// deployment is unchanged. The pruning goroutine is tied to the server's
+	// own lifetime through the context, whose cancel goes into closers.
+	quotaCtx, quotaStop := context.WithCancel(context.Background())
+	quota := startDiskQuota(quotaCtx, c.RecDir, c.RecMaxBytes, c.RecMaxFiles, c.HLSDir, c.HLSMaxBytes, c.QuotaInterval)
+	// quotaStop is always registered in closers: it is a no-op when the quota was
+	// disabled (quota == nil), but vet requires the cancel to be reachable on
+	// every path, and calling it for a quota that never started is harmless.
+	if quota != nil {
+		ctrlProviders = append(ctrlProviders, quotaProvider(quota))
+		// The quota API is admin-gated: forcing a prune is an operational action
+		// that removes media, and reading the watermarks reveals server state.
+		mux.Handle("/api/v1/quota", sec.AdminMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handleQuotaAPI(w, r, quota)
+		})))
+	}
 	ctrlHandler = newControlHandler(mgr, sec, time.Now(), ctrlProviders...)
 
 	// Every address here is what the listener bound to, not what was
@@ -500,6 +552,7 @@ func run(c *Config) (runResult, error) {
 	if ristSrv != nil {
 		closers = append(closers, func() { _ = ristSrv.Close() })
 	}
+	closers = append(closers, quotaStop)
 	closers = append(closers, pullMgr.Close, cnode.Close, sceneMgr.Close, mgr.Close)
 
 	return runResult{

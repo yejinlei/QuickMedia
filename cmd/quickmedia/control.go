@@ -66,11 +66,17 @@ func newControlHandler(mgr *path.Manager, sec *SecurityManager, startedAt time.T
 		fmt.Fprintf(w, "# TYPE quickmedia_path_bytes_read_total counter\n")
 		fmt.Fprintf(w, "# HELP quickmedia_path_units_dropped_total Total units dropped per path.\n")
 		fmt.Fprintf(w, "# TYPE quickmedia_path_units_dropped_total counter\n")
+		fmt.Fprintf(w, "# HELP quickmedia_path_units_backpressured_total Units discarded by subscriber back-pressure per path.\n")
+		fmt.Fprintf(w, "# TYPE quickmedia_path_units_backpressured_total counter\n")
+		fmt.Fprintf(w, "# HELP quickmedia_path_subscribers_evicted_total Subscribers evicted by the back-pressure policy per path.\n")
+		fmt.Fprintf(w, "# TYPE quickmedia_path_subscribers_evicted_total counter\n")
 		for _, p := range paths {
 			fmt.Fprintf(w, "quickmedia_path_subscribers{path=%q} %d\n", p.Name, p.Subscribers)
 			fmt.Fprintf(w, "quickmedia_path_units_read_total{path=%q} %d\n", p.Name, p.UnitsRead)
 			fmt.Fprintf(w, "quickmedia_path_bytes_read_total{path=%q} %d\n", p.Name, p.BytesRead)
 			fmt.Fprintf(w, "quickmedia_path_units_dropped_total{path=%q} %d\n", p.Name, p.UnitsDropped)
+			fmt.Fprintf(w, "quickmedia_path_units_backpressured_total{path=%q} %d\n", p.Name, p.UnitsBackpressured)
+			fmt.Fprintf(w, "quickmedia_path_subscribers_evicted_total{path=%q} %d\n", p.Name, p.SubscribersEvicted)
 		}
 		if sec != nil {
 			st := sec.Stats()

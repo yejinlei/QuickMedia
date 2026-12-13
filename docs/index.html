@@ -338,7 +338,7 @@
         <div class="feat">
           <div class="feat-icon">📊</div>
           <h3>内嵌可观测与一键容器化</h3>
-          <p>提供 Web 控制台 (`/ui/`)、实时预览、Control API、Prometheus (`/metrics`)、JSON 配置文件 (`-config`) 及 Docker Compose 双节点集群编排。</p>
+          <p>提供 Web 控制台 (`/ui/`)、实时预览、Control API、Prometheus (`/metrics`)、Grafana 一键导入 (`deploy/grafana-dashboard.json`)、磁盘配额 (字节+文件数双上限)、JSON 配置文件 (`-config`) 及 Docker Compose 双节点集群编排。</p>
         </div>
         <div class="feat">
           <div class="feat-icon">🛡️</div>
@@ -435,6 +435,56 @@ POST /api/v1/scenecut/live/a?action=stop</code></pre>
           <li><strong>KeyTap 是旁路不是主路径</strong>：严格非阻塞 + 每 tap 独立副本，关键帧应用接入不影响广播延迟与引用计数。</li>
           <li><strong>路径隔离</strong>：每个 path 独立子目录（<code>scenes/&lt;path&gt;/</code>），片段命名互不冲突；路径穿越已消毒。</li>
           <li><strong>管理面门控</strong>：<code>action=start|stop</code> 是运维动作，走 <code>AdminMiddleware</code>（无 admin token 配置时默认放行）。</li>
+        </ul>
+      </div>
+
+      <div class="scale">
+        <h2>磁盘配额 · 背压可观测 · Grafana</h2>
+        <p class="lede">媒体服务器最怕"磁盘被写满但没人知道"和"慢消费者拖垮直播"。这三块把磁盘上限、订阅者背压与整机可观测性做成开箱即用的运维面：配额静默修剪、指标精确归因、Grafana 一键导入。</p>
+
+        <div class="scale-cols">
+          <div class="scale-card">
+            <h3>① 磁盘配额（字节 + 文件数双上限）</h3>
+            <p><code>-recdir</code>（录像/场景段）与 <code>-hlsdir</code>（HLS 段目录）按<strong>字节与文件数</strong>双上限修剪，oldest-first 删最旧保最新。<strong>grace 窗口（默认 60s）保护正在写的段</strong>——ffmpeg 段只在关闭时才有最终 mtime，活动文件绝不误删。定时扫描，也可手动强制修剪。</p>
+            <pre><code>./quickmedia -recdir ./recordings \
+  -rec-max-bytes 8GiB -rec-max-files 500 \
+  -hls-max-bytes 2GiB -quota-interval 1m
+
+# 查看水位（bytes / max_bytes，1.0 = 满）
+GET /api/v1/quota
+# 立即强制修剪（不等下一个 tick）
+POST /api/v1/quota</code></pre>
+            <p>指标：<code>quickmedia_quota_files{dir}</code>、<code>quickmedia_quota_bytes{dir}</code>、<code>quickmedia_quota_watermark{dir}</code>、<code>quickmedia_quota_removed_total{dir}</code>。任一 cap 未配置即该维度不启用；全部未配置则配额整体关闭（默认部署零改动）。<code>/api/v1/quota</code> 在管理面 admin token 保护下。</p>
+          </div>
+          <div class="scale-card">
+            <h3>② 背压可观测（精确归因）</h3>
+            <p>丢帧不再只算发布侧：订阅者环溢出与丢弃策略的<strong>订阅侧</strong>丢失被逐路径汇聚，慢消费者驱逐单独计数——背压信号与普通断流可区分。</p>
+            <pre><code># 每路径：订阅者因环满/丢弃策略丢失的单元数
+quickmedia_path_units_backpressured_total{path="live/a"}
+# 每路径：背压策略驱逐的订阅者数（不含主动取消）
+quickmedia_path_subscribers_evicted_total{path="live/a"}</code></pre>
+            <p>配 <code>-ring</code>（每订阅者队列深度）与心跳超时使用。重连退避采用指数 + jitter（<code>ReconnectPolicy</code>），避免 N 个适配器同时重试的惊群。</p>
+          </div>
+        </div>
+
+        <div class="scale-table-wrap">
+          <table class="scale-table">
+            <thead>
+              <tr><th style="width:220px">Grafana 面板</th><th>数据源</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>活跃路径 / 订阅者 / Goroutines</td><td><code>quickmedia_paths_total</code>、<code>quickmedia_path_subscribers{path}</code>、<code>quickmedia_goroutines</code></td></tr>
+              <tr><td>吞吐 / 带宽 / 丢帧</td><td><code>quickmedia_path_units_read_total{path}</code>、<code>quickmedia_path_bytes_read_total{path}</code>、<code>quickmedia_path_units_dropped_total{path}</code></td></tr>
+              <tr><td>会话 / 场景 / 配额</td><td><code>quickmedia_srt_sessions_active</code>、<code>quickmedia_rist_sessions{remote,state}</code>、<code>quickmedia_scenecut_cuts_total{path}</code>、<code>quickmedia_quota_watermark{dir}</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <ul class="scale-notes">
+          <li><strong>Grafana 一键导入</strong>：<code>deploy/grafana-dashboard.json</code>（schema 39，12 面板），配置 Prometheus 数据源变量 <code>${DS_PROMETHEUS}</code>，模板变量 <code>instance</code> / <code>path</code> 支持多实例与多路径下拉。</li>
+          <li><strong>配额只动旧文件</strong>：oldest-first + grace，最新媒体永远保留；单文件超字节上限时不删唯一候选（避免删掉正在写的段）。</li>
+          <li><strong>背压计数不膨胀</strong>：驱逐只计 <code>CancelRingFull</code>，主动取消的订阅者不计入，避免把普通 teardown 混进背压告警。</li>
+          <li><strong>配额遥测反映修剪后状态</strong>：<code>files/bytes</code> 是修剪后的存量，不会显示"已修剪但仍超限"的矛盾。</li>
         </ul>
       </div>
 

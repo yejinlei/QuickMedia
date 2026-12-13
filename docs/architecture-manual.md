@@ -480,6 +480,38 @@ flowchart LR
   - Prometheus（`/metrics`）
   - 内嵌 Web 控制台（`/ui/`，含实时预览播放器）与 Webhook 生命周期事件（`cmd/quickmedia/hooks.go`）
 
+### 6.1 磁盘配额、背压可观测与 Grafana
+
+```mermaid
+flowchart LR
+    subgraph Quota["container/recorder/quota.go"]
+        DQ["DiskQuota<br/>interval 扫描"]
+        PRUNE["Prune()<br/>oldest-first 贪心"]
+        GRACE["grace 窗口 60s<br/>保护正在写的段"]
+    end
+    DQ --> PRUNE
+    PRUNE --> GRACE
+
+    subgraph BP["kernel/path/path.go"]
+        BCAST["BroadcastUnit<br/>驱逐循环"]
+        EVICT["evicted atomic.Uint64<br/>仅计 CancelRingFull"]
+        SUBLOSS["subscriberLoss()<br/>Σ subs[].UnitsDropped"]
+    end
+    BCAST --> EVICT
+    BCAST --> SUBLOSS
+
+    QMET["/metrics<br/>quota_*"] --> QUOTAAPI["/api/v1/quota<br/>GET 水位 · POST 强制修剪"]
+    BPMET["/metrics<br/>units_backpressured<br/>subscribers_evicted"] --> GRAF["deploy/grafana-dashboard.json<br/>12 面板一键导入"]
+
+    style DQ fill:#ff9966
+    style BCAST fill:#ff9966
+    style GRAF fill:#99cc99
+```
+
+- **磁盘配额**（`container/recorder/quota.go`）：`DiskQuota` 对每个注册目录做字节+文件数双上限修剪，`os.ReadDir` 收集 → 按 mtime oldest-first 排序 → **从最新往回贪心保留**，超限即删最旧；`grace`（默认 60s）内 mtime 的文件视为正在写（ffmpeg 段/滚动录像只在关闭时才有最终 mtime），**永不删除**；`Run(ctx)` 按 interval 定时扫描（启动即一次），`Prune()` 幂等且可被管理端点显式调用；遥测 `QuotaStats` 反映修剪**后**的存量（`kept`/`keptTotal`），避免显示"已修剪但仍超限"的矛盾。接线在 `cmd/quickmedia/quota.go`：`startDiskQuota` 在三个 cap 全为 0 时返回 nil（**默认部署零改动**），`quotaProvider` 注入 `/metrics`，admin 门控 `/api/v1/quota` 暴露 GET（水位）/ POST（强制修剪）。
+- **背压可观测**（`kernel/path/path.go`）：`PathStats.UnitsBackpressured` = `subscriberLoss()` 遍历 `p.subs` 求和 `SubscriptionStats.UnitsDropped`（来自 `ring.Dropped()`），把订阅者环溢出/丢弃策略的**订阅侧**丢失汇聚到 path 级；`PathStats.SubscribersEvicted` 用 `atomic.Uint64` 在 `BroadcastUnit` 驱逐循环里按 `Reason()==CancelRingFull` 精确计数，**排除主动取消**，避免把普通 teardown 混进背压告警。重连退避 `kernel/path/reconnect.go` 的 `ReconnectPolicy` 是纯值指数+jitter，无共享状态。
+- **Grafana 仪表盘**（`deploy/grafana-dashboard.json`）：schema 39，12 面板，Prometheus 数据源变量 `${DS_PROMETHEUS}`，模板变量 `instance`/`path`（`label_values`），覆盖吞吐/带宽/丢帧/会话/场景/配额全维度，`deploy/prometheus.yml` 的 `job: quickmedia` 对齐。
+
 ---
 
 ## 7. 生态协同（QuickRelay / QuickMeet）
