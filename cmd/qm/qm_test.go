@@ -51,12 +51,30 @@ func TestPickAssetPrefix(t *testing.T) {
 		{Name: "prometheus-2.45.0.linux-amd64.tar.gz", URL: "http://x"},
 		{Name: "prometheus-2.45.0.darwin-arm64.tar.gz", URL: "http://y"},
 	}
-	got, err := pickAsset(assets, []string{"prometheus-*"}, "latest")
+	got, err := pickAsset(assets, []string{"prometheus-*"}, "latest", "linux", "amd64")
 	if err != nil {
 		t.Fatalf("pickAsset: %v", err)
 	}
 	if got.Name != "prometheus-2.45.0.linux-amd64.tar.gz" {
 		t.Fatalf("picked %q", got.Name)
+	}
+}
+
+// A prefix spec must not match a foreign-architecture asset that happens to
+// sort first in the release list. prometheus lists aix-ppc64 before
+// linux-amd64; the old code returned the first prefix match and shipped an
+// unusable binary.
+func TestPickAssetPrefixSkipsForeignArch(t *testing.T) {
+	assets := []releaseAsset{
+		{Name: "prometheus-3.17.0.aix-ppc64.tar.gz", URL: "http://aix"},
+		{Name: "prometheus-3.17.0.linux-amd64.tar.gz", URL: "http://linux"},
+	}
+	got, err := pickAsset(assets, []string{"prometheus-*"}, "latest", "linux", "amd64")
+	if err != nil {
+		t.Fatalf("pickAsset: %v", err)
+	}
+	if got.Name != "prometheus-3.17.0.linux-amd64.tar.gz" {
+		t.Fatalf("picked %q, want linux-amd64", got.Name)
 	}
 }
 

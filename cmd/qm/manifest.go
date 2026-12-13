@@ -99,7 +99,7 @@ func fetchSource(src Source, goos, goarch, outFile string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	asset, err := pickAsset(assets, src.Assets(goos, goarch), src.Version)
+	asset, err := pickAsset(assets, src.Assets(goos, goarch), src.Version, goos, goarch)
 	if err != nil {
 		return "", err
 	}
@@ -126,7 +126,7 @@ func resolveSourceURL(src Source, goos, goarch string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	asset, err := pickAsset(assets, src.Assets(goos, goarch), src.Version)
+	asset, err := pickAsset(assets, src.Assets(goos, goarch), src.Version, goos, goarch)
 	if err != nil {
 		return "", err
 	}
@@ -177,19 +177,43 @@ func resolveRelease(repo, version, token string) ([]releaseAsset, string, error)
 
 // pickAsset selects the asset for the current platform. want is an ordered
 // list of candidate names, first match wins. A trailing "*" in a candidate
-// switches that candidate to prefix matching, which is what lets a component
-// spec say "prometheus-*" and match either .tar.gz or .linux-amd64.tar.gz.
-func pickAsset(assets []releaseAsset, want []string, version string) (releaseAsset, error) {
+// switches that candidate to prefix matching. Prefix matching must be
+// platform-aware: a spec like "prometheus-*" matches
+// "prometheus-3.17.0.linux-amd64.tar.gz" and NOT
+// "prometheus-3.17.0.aix-ppc64.tar.gz", so the goos/goarch pair is part of
+// the match. Without this, the first asset in the release list (often a
+// foreign architecture) wins and the installed binary never runs.
+func pickAsset(assets []releaseAsset, want []string, version string, goos, goarch string) (releaseAsset, error) {
 	for _, name := range want {
 		if name == "" {
 			continue
 		}
 		if strings.HasSuffix(name, "*") {
 			prefix := strings.TrimSuffix(name, "*")
+			platform := []string{
+				goos + "-" + goarch,
+				goos + "." + goarch,
+				goos + "_" + goarch,
+			}
+			// Prefer an asset that names the target platform explicitly. Many
+			// upstream releases list several architectures; the first match is
+			// usually a foreign one, so scan for the platform marker first.
+			matched := ""
 			for _, a := range assets {
-				if strings.HasPrefix(a.Name, prefix) {
-					return a, nil
+				if !strings.HasPrefix(a.Name, prefix) {
+					continue
 				}
+				if matched == "" {
+					matched = a.Name
+				}
+				for _, p := range platform {
+					if strings.Contains(a.Name, p) {
+						return a, nil
+					}
+				}
+			}
+			if matched != "" {
+				return assetByName(assets, matched), nil
 			}
 			continue
 		}
@@ -205,6 +229,16 @@ func pickAsset(assets []releaseAsset, want []string, version string) (releaseAss
 		names = append(names, a.Name)
 	}
 	return releaseAsset{}, fmt.Errorf("no matching asset for %s in release; available: %s", strings.Join(want, " / "), strings.Join(names, ", "))
+}
+
+// assetByName finds the asset whose name equals name, or a zero value.
+func assetByName(assets []releaseAsset, name string) releaseAsset {
+	for _, a := range assets {
+		if a.Name == name {
+			return a
+		}
+	}
+	return releaseAsset{}
 }
 
 // downloadToFile streams url into outPath via a temp file, then renames it.

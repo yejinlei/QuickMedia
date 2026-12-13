@@ -23,6 +23,11 @@ type Component struct {
 	// directory (Grafana, whose binary cannot run standalone). Such components
 	// are unpacked on the remote host into BinPath's parent directory.
 	Archive bool
+	// TarBinary marks components whose artifact is a tarball holding a single
+	// executable named after the component ID (prometheus, node_exporter). The
+	// archive is unpacked on the remote host and the binary moved to BinPath.
+	// Distinct from Archive: those artifacts are a directory tree, not one file.
+	TarBinary bool
 	// Setup renders the extra files a component needs (config, provisioning).
 	Setup func(c *SSH, targets []string) error
 	// Unit renders the systemd unit. dataDir is where the component keeps its
@@ -73,6 +78,8 @@ var componentRegistry = map[string]Component{
 			Asset: "prometheus-*",
 		},
 		BinPath: "/usr/local/bin/prometheus",
+		// Upstream ships a single executable inside a tar.gz, not a bare binary.
+		TarBinary: true,
 		Setup: func(s *SSH, targets []string) error {
 			if _, err := s.Run("mkdir -p /etc/quickmedia"); err != nil {
 				return fmt.Errorf("mkdir config dir: %w", err)
@@ -141,6 +148,8 @@ WantedBy=multi-user.target
 			Asset: "node_exporter-*",
 		},
 		BinPath: "/usr/local/bin/node_exporter",
+		// Upstream ships a single executable inside a tar.gz, not a bare binary.
+		TarBinary: true,
 		Setup: func(_ *SSH, _ []string) error {
 			return nil
 		},
@@ -218,9 +227,20 @@ func installComponentByID(cfg ConnConfig, id string, opts installOptions) error 
 	// egress to the release CDN than the machine running qm. If the remote has
 	// no curl (or its egress is also blocked) fall back to a local fetch + scp.
 	// The remote error is reported so a fallback is not silently taken.
-	remoteErr := downloadToRemote(s, assetURL, c.BinPath)
+	// TarBinary components fetch a tarball (not a bare executable) to a temp
+	// archive and unpack it into BinPath.
+	remotePath := c.BinPath
+	if c.TarBinary {
+		remotePath = c.BinPath + ".tar.gz"
+	}
+	remoteErr := downloadToRemote(s, assetURL, remotePath)
 	if remoteErr == nil {
 		fmt.Printf("downloaded %s on remote %s\n", id, cfg.Host)
+		if c.TarBinary {
+			if err := unpackTarBinaryRemote(s, remotePath, c.BinPath); err != nil {
+				return fmt.Errorf("unpack %s: %w", id, err)
+			}
+		}
 	} else {
 		fmt.Printf("remote download failed (%v); falling back to local fetch\n", remoteErr)
 		bin, err := fetchSource(src, goos, goarch, "")
@@ -285,6 +305,31 @@ func installComponentByID(cfg ConnConfig, id string, opts installOptions) error 
 		}
 	}
 	fmt.Printf("installed %s on %s\n", id, cfg.Host)
+	return nil
+}
+
+// unpackTarBinaryRemote unpacks a remote tar.gz that holds one executable named
+// after the component and moves it to binPath. It mirrors resolveComponentBinary
+// for the path where the artifact was fetched on the target host instead of
+// being shipped over from the machine running qm, so both download routes end
+// with the same binary in the same place.
+//
+// Upstream releases nest the binary inside a top-level directory that qm cannot
+// predict in depth (node_exporter-1.10.1.linux-amd64/node_exporter), so the
+// archive is unpacked whole and the executable is located by name with find,
+// which tolerates any nesting depth.
+func unpackTarBinaryRemote(s *SSH, archivePath, binPath string) error {
+	extractDir := binPath + ".qm.x"
+	binary := filepath.Base(binPath)
+	cmd := fmt.Sprintf(
+		`rm -rf %s && mkdir -p %s && tar -xzf %s -C %s && BIN=$(find %s -type f -name %s -print -quit) && test -n "$BIN" && chmod +x "$BIN" && mv -f "$BIN" %s && rm -rf %s %s`,
+		quote(extractDir), quote(extractDir), quote(archivePath), quote(extractDir),
+		quote(extractDir), quote(binary), quote(binPath),
+		quote(extractDir), quote(archivePath),
+	)
+	if _, err := s.Run(cmd); err != nil {
+		return fmt.Errorf("extract %s: %w", binary, err)
+	}
 	return nil
 }
 
