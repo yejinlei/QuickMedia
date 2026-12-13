@@ -15,7 +15,7 @@ import (
 // nodes managed by systemd. The cluster has no external dependency, so there
 // is no coordinator to bootstrap first — peers are linked directly through
 // -cluster-peers.
-func deployCluster(t *Topology, src Source) error {
+func deployCluster(t *Topology, src Source, password string) error {
 	bin, err := fetchSource(src, "")
 	if err != nil {
 		return err
@@ -29,7 +29,7 @@ func deployCluster(t *Topology, src Source) error {
 
 	for _, raw := range t.Installs {
 		n := t.node(raw)
-		cfg := ConnConfig{Host: n.Host, Port: n.Port, User: n.User, KeyFile: n.SSHKey}
+		cfg := ConnConfig{Host: n.Host, Port: n.Port, User: n.User, KeyFile: n.SSHKey, Password: password}
 
 		fmt.Printf("deploying %s (%s)\n", n.Host, n.NodeID)
 		if err := deployNode(cfg, data, n); err != nil {
@@ -39,7 +39,7 @@ func deployCluster(t *Topology, src Source) error {
 
 	if t.Observability != nil && (t.Observability.Prometheus || t.Observability.Grafana || t.Observability.NodeExporter) {
 		fmt.Println("deploying observability stack")
-		if err := deployObservability(t); err != nil {
+		if err := deployObservability(t, password); err != nil {
 			return fmt.Errorf("observability: %w", err)
 		}
 	}
@@ -91,10 +91,10 @@ func deployNode(cfg ConnConfig, data []byte, n Node) error {
 // nuanced split is out of scope for the first cut. Prometheus scrapes every
 // node's HTTP address, so its scrape config is the one place that needs the
 // whole topology.
-func deployObservability(t *Topology) error {
+func deployObservability(t *Topology, password string) error {
 	obs := t.Observability
 	n := t.node(t.Installs[0])
-	cfg := ConnConfig{Host: n.Host, Port: n.Port, User: n.User, KeyFile: n.SSHKey}
+	cfg := ConnConfig{Host: n.Host, Port: n.Port, User: n.User, KeyFile: n.SSHKey, Password: password}
 
 	var targets []string
 	for _, raw := range t.Installs {

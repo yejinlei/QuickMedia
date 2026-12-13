@@ -11,10 +11,10 @@ import (
 // clusterAction applies a lifecycle command to every node in a topology. It
 // is the equivalent of tiup cluster start/stop/status: a fan-out of one systemd
 // command across all hosts, reported per node so a partial failure is visible.
-func clusterAction(t *Topology, action string, insecure bool) error {
+func clusterAction(t *Topology, action string, insecure bool, password string) error {
 	for _, raw := range t.Installs {
 		n := t.node(raw)
-		cfg := ConnConfig{Host: n.Host, Port: n.Port, User: n.User, KeyFile: n.SSHKey, Insecure: insecure}
+		cfg := ConnConfig{Host: n.Host, Port: n.Port, User: n.User, KeyFile: n.SSHKey, Password: password, Insecure: insecure}
 
 		s, err := dial(cfg)
 		if err != nil {
@@ -31,10 +31,10 @@ func clusterAction(t *Topology, action string, insecure bool) error {
 }
 
 // clusterStatus reports the active state of each node's quickmedia service.
-func clusterStatus(t *Topology, insecure bool) error {
+func clusterStatus(t *Topology, insecure bool, password string) error {
 	for _, raw := range t.Installs {
 		n := t.node(raw)
-		cfg := ConnConfig{Host: n.Host, Port: n.Port, User: n.User, KeyFile: n.SSHKey, Insecure: insecure}
+		cfg := ConnConfig{Host: n.Host, Port: n.Port, User: n.User, KeyFile: n.SSHKey, Password: password, Insecure: insecure}
 
 		s, err := dial(cfg)
 		if err != nil {

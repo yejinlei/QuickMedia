@@ -23,6 +23,7 @@ type ConnConfig struct {
 	Port     int
 	User     string
 	KeyFile  string
+	Password string
 	Insecure bool
 }
 
@@ -76,20 +77,25 @@ func dial(cfg ConnConfig) (*SSH, error) {
 	return &SSH{client: ssh.NewClient(c, chans, reqs), cfg: cfg}, nil
 }
 
-// authMethod builds the key-based auth method from cfg.KeyFile.
+// authMethod builds the key-based auth method from cfg.KeyFile, falling back to
+// password auth when no key is given. Password auth is the common path for a
+// fresh host that has not had a key installed yet.
 func authMethod(cfg ConnConfig) (ssh.AuthMethod, error) {
-	if cfg.KeyFile == "" {
-		return nil, fmt.Errorf("ssh: no key file; set -ssh-key")
+	if cfg.KeyFile != "" {
+		key, err := os.ReadFile(cfg.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("ssh: read key: %w", err)
+		}
+		signer, err := ssh.ParsePrivateKey(key)
+		if err != nil {
+			return nil, fmt.Errorf("ssh: parse key: %w", err)
+		}
+		return ssh.PublicKeys(signer), nil
 	}
-	key, err := os.ReadFile(cfg.KeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("ssh: read key: %w", err)
+	if cfg.Password != "" {
+		return ssh.Password(cfg.Password), nil
 	}
-	signer, err := ssh.ParsePrivateKey(key)
-	if err != nil {
-		return nil, fmt.Errorf("ssh: parse key: %w", err)
-	}
-	return ssh.PublicKeys(signer), nil
+	return nil, fmt.Errorf("ssh: no credentials; set -ssh-key or -password")
 }
 
 // knownHostsCallback loads $HOME/.ssh/known_hosts and rejects unknown hosts.

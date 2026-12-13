@@ -77,7 +77,8 @@ func runComponent(args []string) error {
 	host := fs.String("host", "", "target host")
 	port := fs.Int("port", 22, "SSH port")
 	user := fs.String("user", "root", "SSH user")
-	key := fs.String("ssh-key", "~/.ssh/id_ed25519", "SSH private key path")
+	key := fs.String("ssh-key", "", "SSH private key path (default: use -password)")
+	password := fs.String("password", "", "SSH password (used when no -ssh-key)")
 	version := fs.String("version", "", "component version (default latest)")
 	asset := fs.String("asset", "", "release asset name override")
 	insecure := fs.Bool("insecure", false, "skip host key verification")
@@ -91,7 +92,7 @@ func runComponent(args []string) error {
 
 	cfg := ConnConfig{
 		Host: *host, Port: *port, User: *user, KeyFile: expandHome(*key),
-		Insecure: *insecure,
+		Password: *password, Insecure: *insecure,
 	}
 
 	switch rest[0] {
@@ -132,6 +133,7 @@ func runCluster(args []string) error {
 	version := fs.String("version", "", "quickmedia version (default latest)")
 	asset := fs.String("asset", "", "release asset name override")
 	insecure := fs.Bool("insecure", false, "skip host key verification")
+	password := fs.String("password", "", "SSH password for hosts without a key")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -158,17 +160,17 @@ func runCluster(args []string) error {
 		if *asset != "" {
 			src.Asset = *asset
 		}
-		return deployCluster(t, src)
+		return deployCluster(t, src, *password)
 	case "start":
-		return clusterAction(t, "start", *insecure)
+		return clusterAction(t, "start", *insecure, *password)
 	case "stop":
-		return clusterAction(t, "stop", *insecure)
+		return clusterAction(t, "stop", *insecure, *password)
 	case "status":
-		return clusterStatus(t, *insecure)
+		return clusterStatus(t, *insecure, *password)
 	case "destroy":
 		for _, raw := range t.Installs {
 			n := t.node(raw)
-			cfg := ConnConfig{Host: n.Host, Port: n.Port, User: n.User, KeyFile: n.SSHKey, Insecure: *insecure}
+			cfg := ConnConfig{Host: n.Host, Port: n.Port, User: n.User, KeyFile: n.SSHKey, Password: *password, Insecure: *insecure}
 			if err := uninstallNode(cfg, n); err != nil {
 				return fmt.Errorf("destroy %s: %w", n.Host, err)
 			}
