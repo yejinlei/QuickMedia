@@ -139,7 +139,11 @@ func resolveRelease(repo, version, token string) ([]releaseAsset, string, error)
 		repo = "yejinlei/quickmedia"
 	}
 
-	url := fmt.Sprintf("https://api.github.com/repos/%s/releases", repo)
+	// Without a version the latest release is wanted. That endpoint returns a
+	// single object; /releases returns an array of them, which cannot be
+	// decoded into releaseInfo and reads the first entry instead of the
+	// newest.
+	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
 	if version != "" {
 		url = fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/%s", repo, version)
 	}

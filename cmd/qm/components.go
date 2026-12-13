@@ -217,10 +217,12 @@ func installComponentByID(cfg ConnConfig, id string, opts installOptions) error 
 	// Prefer fetching the artifact on the remote host, which usually has better
 	// egress to the release CDN than the machine running qm. If the remote has
 	// no curl (or its egress is also blocked) fall back to a local fetch + scp.
-	remoteOK := downloadToRemote(s, assetURL, c.BinPath) == nil
-	if remoteOK {
+	// The remote error is reported so a fallback is not silently taken.
+	remoteErr := downloadToRemote(s, assetURL, c.BinPath)
+	if remoteErr == nil {
 		fmt.Printf("downloaded %s on remote %s\n", id, cfg.Host)
 	} else {
+		fmt.Printf("remote download failed (%v); falling back to local fetch\n", remoteErr)
 		bin, err := fetchSource(src, goos, goarch, "")
 		if err != nil {
 			return fmt.Errorf("download %s: %w", id, err)

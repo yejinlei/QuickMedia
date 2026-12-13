@@ -178,16 +178,19 @@ func (s *SSH) Close() error {
 // downloadToRemote fetches url into remotePath on the target host with curl.
 // The candidate URLs are tried in order, mirror first. It returns an error if
 // every candidate fails, so the caller can fall back to a local fetch + scp.
+// The artifact is written to a temporary sibling and renamed into place: a
+// component that is already installed runs from BinPath, and a running binary
+// cannot be opened for writing, so downloading straight over it fails even
+// though the destination directory is writable.
 func downloadToRemote(s *SSH, url, remotePath string) error {
 	var lastErr error
+	tmp := remotePath + ".qm.dl"
 	for _, u := range downloadCandidates(url) {
-		// --max-time keeps a throttled mirror from hanging a deploy for tens of
-		// minutes; the next candidate (or the caller's fallback) gets a turn.
-		if _, err := s.Run(fmt.Sprintf("curl -fsSL --connect-timeout 15 --max-time 600 --retry 2 -o %s %s", quote(remotePath), quote(u))); err != nil {
+		if _, err := s.Run(fmt.Sprintf("rm -f %s && curl -fsSL --connect-timeout 15 --max-time 600 --retry 2 -o %s %s", quote(tmp), quote(tmp), quote(u))); err != nil {
 			lastErr = err
 			continue
 		}
-		if _, err := s.Run(fmt.Sprintf("chmod +x %s", quote(remotePath))); err != nil {
+		if _, err := s.Run(fmt.Sprintf("chmod +x %s && mv -f %s %s", quote(tmp), quote(tmp), quote(remotePath))); err != nil {
 			return err
 		}
 		return nil
