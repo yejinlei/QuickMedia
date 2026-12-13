@@ -277,6 +277,12 @@ func (m *Manager) Subscribe(ctx context.Context, name string, timeout time.Durat
 	return p.SubscribeBlocked(ctx, m.cfg.RingSize, timeout)
 }
 
+// Path returns the live path for name, if any. It is the read-only accessor
+// for the keyframe bypass taps, which must attach to a concrete *Path once it
+// exists; the manager deliberately keeps no protocol and no tap registry of
+// its own.
+func (m *Manager) Path(name string) (*Path, bool) { return m.get(name) }
+
 // Paths returns a snapshot of every path, for the control plane.
 func (m *Manager) Paths() []PathStats {
 	m.mu.Lock()

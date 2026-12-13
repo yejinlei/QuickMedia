@@ -170,6 +170,35 @@
     .doc th { background: #1e293b; color: #f8fafc; }
     .doc .mermaid { background: #070b14; border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin: 16px 0; text-align: center; }
 
+    /* Cluster scaling section */
+    .scale { margin: 48px 0 64px; }
+    .scale h2 { font-size: 21px; color: #fff; margin-bottom: 6px; }
+    .scale .lede { color: var(--muted); font-size: 14px; line-height: 1.7; margin-bottom: 22px; }
+    .scale-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 24px; }
+    .scale-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px;
+    }
+    .scale-card h3 { font-size: 15.5px; color: var(--accent); margin-bottom: 10px; }
+    .scale-card p { font-size: 13.5px; line-height: 1.75; color: var(--text); margin: 8px 0; }
+    .scale-card code {
+      background: #1e293b; padding: 2px 6px; border-radius: 4px; font-size: 12.5px; color: #7dd3fc;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .scale-card pre {
+      background: #070b14; border: 1px solid var(--border); border-radius: 10px;
+      padding: 14px 16px; overflow-x: auto; font-size: 12.5px; line-height: 1.7;
+      color: #cbd5e1; margin: 10px 0 0;
+    }
+    .scale-table-wrap { overflow-x: auto; }
+    .scale-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    .scale-table th, .scale-table td { border: 1px solid var(--border); padding: 9px 12px; text-align: left; vertical-align: top; }
+    .scale-table th { background: #1e293b; color: #f8fafc; font-weight: 600; }
+    .scale-table td:first-child { color: var(--muted); white-space: nowrap; }
+    .scale-notes { margin-top: 18px; }
+    .scale-notes li { font-size: 13px; line-height: 1.75; color: var(--muted); margin: 7px 0; margin-left: 20px; }
+    .scale-notes li strong { color: var(--text); font-weight: 600; }
+    @media (max-width: 760px) { .scale-cols { grid-template-columns: 1fr; } }
+
     footer {
       border-top: 1px solid var(--border); padding: 28px 24px; text-align: center;
       color: var(--muted); font-size: 13px;
@@ -294,12 +323,17 @@
         <div class="feat">
           <div class="feat-icon">🌐</div>
           <h3>多实例横向扩展</h3>
-          <p>内置零依赖 Peer Mesh 与可插拔 Directory 接口（支持 NATS/etcd），A 节点推流 → B 节点按需级联回源，具备 Singleflight 防雪崩、防环路与边缘空闲自动回收。</p>
+          <p>内置零依赖 Peer Mesh 与可插拔 Directory 接口（支持 NATS/etcd）。A 节点推流 → B 节点任意协议播放缺流时自动级联回源：Singleflight 防雪崩、<code>FindOrigins</code> 多源 failover、防环路与边缘空闲自动回收。</p>
         </div>
         <div class="feat">
           <div class="feat-icon">🧠</div>
           <h3>零拷贝内核 · MP4 录像点播 &amp; 截图</h3>
           <p>L0 分级内存池 + L5 引用计数 Unit 模型；支持标准 faststart MP4 录像、HTTP Range Seek 点播 (`/vod/`)、实时 JPEG 抽帧截图 (`/api/v1/snap`) 与自动清理。</p>
+        </div>
+        <div class="feat">
+          <div class="feat-icon">🤖</div>
+          <h3>智能媒体洞察 · Agent 运维</h3>
+          <p>关键帧旁路（KeyTap）实时 JPEG 抽帧、PTS 间隔检测场景切分（ffmpeg 零重编码分段 MP4）、<code>/api/v1/scenecut</code> 启停与 <code>/metrics</code> 指标面——为 AI 媒体运维员提供结构化可执行入口。</p>
         </div>
         <div class="feat">
           <div class="feat-icon">📊</div>
@@ -311,6 +345,97 @@
           <h3>全协议热更新安全治理</h3>
           <p>统一覆盖 HTTP 出口与 SRT 入口，支持推拉流 Token 白名单、IP/CIDR 黑白名单热生效与 `-security-file` 持久化落盘。</p>
         </div>
+      </div>
+
+      <div class="scale">
+        <h2>横向扩展与级联（类似 SRS 的级联，但实现不同）</h2>
+        <p class="lede">QuickMedia 支持多实例横向扩展与跨节点级联回源。与 SRS 的显式 origin/edge 角色 + SRT 级联不同，它是<strong>无中心的 Peer Mesh + 按需级联</strong>：目录即节点间 HTTP 心跳，无需 Redis/ZK/etcd。</p>
+
+        <div class="scale-cols">
+          <div class="scale-card">
+            <h3>① 自动按需级联（全协议）</h3>
+            <p>边缘节点任意协议（RTSP / RTMP / SRT / WebRTC / MPEG-TS / DASH / HLS / HTTP-FLV）播放缺流时，经 <code>waitPath</code> 统一入口自动跨节点拉流。<strong>HTTP-FLV 在进入播放前预拉</strong>（handler 先触发 <code>EnsurePulled</code> 再 <code>ServeHTTP</code>，首帧更快）；其余协议在播放等待时懒拉。</p>
+            <pre><code># 节点 A（源站）
+./quickmedia -node-id node-a -http :8080 \
+  -cluster-peers 127.0.0.1:8081
+
+# 节点 B（边缘）
+./quickmedia -node-id node-b -http :8081 \
+  -cluster-peers 127.0.0.1:8080</code></pre>
+            <p>Singleflight 防雪崩（N 个观众只拉 1 路）、<code>FindOrigins</code> 多源 failover、<code>X-QM-Visited</code>+MaxHops 防环路、空闲 15s 回收带宽。</p>
+          </div>
+          <div class="scale-card">
+            <h3>② 手动持久拉流（可接外部源站）</h3>
+            <p>直接注册持久任务，支持从 <strong>SRS</strong> 等外部源站拉流，自动重连。</p>
+            <pre><code>POST /api/v1/pulls
+{
+  "path": "live/a",
+  "source": "srt://origin.example.com:9000?streamid=read:live/a"
+}</code></pre>
+            <p><code>source</code> 接受 <code>srt://host:9000?streamid=...</code> 或 <code>udp://:5000</code>（UDP MPEG-TS）。</p>
+          </div>
+        </div>
+
+        <div class="scale-table-wrap">
+          <table class="scale-table">
+            <thead>
+              <tr><th style="width:180px">维度</th><th>SRS</th><th>QuickMedia</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>拓扑模型</td><td>显式 origin/edge 角色，配置式</td><td>对等 mesh，无角色，自动发现</td></tr>
+              <tr><td>级联触发</td><td>配置 <code>origin</code> 后自动</td><td>播放请求按需触发（HTTP-FLV 预拉，其余懒拉）</td></tr>
+              <tr><td>级联传输</td><td>原生 SRT / RTMP</td><td>HTTP 上自定义二进制 Unit relay</td></tr>
+              <tr><td>单飞去重</td><td>有</td><td>有（singleflight per path）</td></tr>
+              <tr><td>源站 failover</td><td>有</td><td>有（<code>FindOrigins</code> 候选逐个试，仅起流阶段）</td></tr>
+              <tr><td>回环防护</td><td>有</td><td><code>X-QM-Visited</code> + MaxHops</td></tr>
+              <tr><td>空闲断连</td><td><code>idle_timeout</code></td><td><code>IdlePullTimeout</code> 15s</td></tr>
+              <tr><td>中心依赖</td><td>无</td><td>无</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <ul class="scale-notes">
+          <li><strong>级联本身不是 SRT</strong>：节点间走 HTTP。要弱网穿透 / 加密传输，用路径 ② 从外部 SRT 源拉。</li>
+          <li><strong>mesh 规模上限</strong>：全对等心跳在几十节点内没问题；上百节点或跨地域时建议加中间跳。</li>
+          <li><strong>跨节点拉流需 admin token</strong>：<code>/_cluster/pull</code>、<code>/api/v1/pulls</code> 在管理面 admin token 保护下。</li>
+          <li><strong>failover 在起流阶段</strong>：流中途断开由订阅者自身超时兜底（避免抖动反复重连），下一次请求可换源。</li>
+        </ul>
+      </div>
+
+      <div class="scale">
+        <h2>智能抽帧 · 场景切分 · Agent 运维</h2>
+        <p class="lede">QuickMedia 把"媒体"变成"机器可理解的结构化流"：关键帧旁路（KeyTap）供 AI 抽帧与事件检测，场景切分把长直播拆成有意义的片段，管理面让 AI 媒体运维员能以代码驱动启停与观测——全程零重编码、绝不阻塞直播延迟。</p>
+
+        <div class="scale-cols">
+          <div class="scale-card">
+            <h3>① 智能抽帧与场景切分</h3>
+            <p><strong>KeyTap 旁路</strong>：广播路径向每个已注册 tap 镜像<strong>独立副本</strong>的关键帧（<code>stream.NewUnit</code> 深拷贝，规避引用计数错乱），投递<strong>严格非阻塞</strong>——tap 忙即丢弃，绝不影响直播延迟。用于实时 JPEG 截图（<code>/api/v1/snap</code>）、事件检测与 AI 取帧。</p>
+            <p><strong>场景切分</strong>：以独立订阅消费完整码流，检测<strong>关键帧 PTS 间隔阈值</strong>（媒体时间而非墙钟，流暂停不误判），叠加最大段长硬上限，把 kernel AVCC 转 Annex-B 后喂 <code>ffmpeg -c copy</code> <strong>零重编码</strong>分段写 MP4。</p>
+            <pre><code># 启动即对 live/a、live/b 做场景切分
+./quickmedia -scenecut live/a,live/b \
+  -scenecut-threshold 4s -scenecut-max 5m \
+  -recdir ./recordings   # 片段写于 &lt;recdir&gt;/scenes/&lt;path&gt;/scene-NNNN.mp4</code></pre>
+          </div>
+          <div class="scale-card">
+            <h3>② Agent 运维面（媒体运维员）</h3>
+            <p>管理端点与 Prometheus 指标让 AI（或人工）媒体运维员以代码驱动启停、观测与告警，无需触碰任何协议适配器。</p>
+            <pre><code># 列出运行中的切分任务
+GET /api/v1/scenecut
+
+# 启动 / 停止某路径的切分（阈值、段长上限可调）
+POST /api/v1/scenecut/live/a?action=start&amp;threshold=4s&amp;max=5m
+POST /api/v1/scenecut/live/a?action=stop</code></pre>
+            <p>指标：<code>quickmedia_scenecut_segments</code>、<code>quickmedia_scenecut_cuts_total</code>、<code>quickmedia_scenecut_bytes_in_total</code>（按 <code>path</code> 标签）。<code>/api/v1/scenecut*</code> 在管理面 admin token 保护下。</p>
+          </div>
+        </div>
+
+        <ul class="scale-notes">
+          <li><strong>零重编码</strong>：全程 <code>-c copy</code>，不解码任何像素；慢 ffmpeg 只延迟本片段，绝不拖慢直播。</li>
+          <li><strong>场景边界是媒体时间</strong>：PTS 间隔阈值，不用墙钟——流暂停 / 卡顿时不会误判成切换。</li>
+          <li><strong>KeyTap 是旁路不是主路径</strong>：严格非阻塞 + 每 tap 独立副本，关键帧应用接入不影响广播延迟与引用计数。</li>
+          <li><strong>路径隔离</strong>：每个 path 独立子目录（<code>scenes/&lt;path&gt;/</code>），片段命名互不冲突；路径穿越已消毒。</li>
+          <li><strong>管理面门控</strong>：<code>action=start|stop</code> 是运维动作，走 <code>AdminMiddleware</code>（无 admin token 配置时默认放行）。</li>
+        </ul>
       </div>
 
       <div class="quick">

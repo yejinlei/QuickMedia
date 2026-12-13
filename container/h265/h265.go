@@ -69,6 +69,26 @@ func splitNals(payload []byte) [][]byte {
 // classify HEVC NAL units outside this package (e.g. the MPEG-TS demuxer).
 func SplitNals(payload []byte) [][]byte { return splitNals(payload) }
 
+// hevcScf4 is the 4-byte Annex-B start code delimiter.
+var hevcScf4 = []byte{0x00, 0x00, 0x00, 0x01}
+
+// ToAnnexB converts an HEVC AVCC-length-prefixed access unit into the
+// Annex-B byte-stream form a raw muxer (e.g. ffmpeg -f hevc) expects. It is
+// the HEVC counterpart of container.AnnexB, which parses with a 5-bit H.264
+// NAL mask and is therefore not safe for HEVC payloads.
+func ToAnnexB(payload []byte) []byte {
+	nals := splitNals(payload)
+	if len(nals) == 0 {
+		return nil
+	}
+	var out []byte
+	for _, n := range nals {
+		out = append(out, hevcScf4...)
+		out = append(out, n...)
+	}
+	return out
+}
+
 // IsKeyUnit reports whether a unit is an HEVC key picture.
 func IsKeyUnit(payload []byte) bool {
 	for _, n := range splitNals(payload) {

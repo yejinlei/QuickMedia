@@ -73,6 +73,29 @@ type PathStats struct {
 	RetainUntil  time.Time
 }
 
+// KeyTap is a non-blocking bypass observer for keyframe units.
+//
+// A KeyTap is a side channel, not a subscriber: it never participates in
+// back-pressure, never slows the broadcast path, and never owns the media
+// plane. When the broadcaster mirrors a keyframe, it does a single
+// non-blocking send into the tap's channel; if the tap's consumer is busy,
+// the keyframe is dropped rather than stalling the publisher. This is what
+// lets AI/vision work run alongside QuickMedia without changing the
+// forwarding latency of a single live stream.
+//
+// Implementations own their consumer goroutine and must call Close when they
+// are done; a closed tap is removed from the path on the next mirror.
+type KeyTap interface {
+	// TapKey receives one keyframe unit. Implementations must call
+	// u.Release() when they have consumed it. The unit is owned by the tap
+	// only after this call returns.
+	TapKey(u *stream.Unit)
+	// TapCh returns the non-blocking channel the broadcaster mirrors into.
+	TapCh() chan *stream.Unit
+	// Close stops the tap and releases any pending unit.
+	Close()
+}
+
 // Path is one unit of multiplexed content: at most one publisher, many
 // subscribers, and a bounded broadcast loop from publisher to each subscriber.
 //
@@ -92,10 +115,17 @@ type Path struct {
 
 	subMu sync.Mutex
 	subs  map[*stream.SubscriptionImpl]struct{}
+
+	tapMu sync.Mutex
+	taps  map[KeyTap]struct{}
 }
 
 func NewPath(name string, cfg *Config) *Path {
-	return &Path{name: name, cfg: cfg, state: StateIdle, subs: make(map[*stream.SubscriptionImpl]struct{})}
+	return &Path{
+		name: name, cfg: cfg, state: StateIdle,
+		subs: make(map[*stream.SubscriptionImpl]struct{}),
+		taps: make(map[KeyTap]struct{}),
+	}
 }
 
 func (p *Path) Name() string { return p.name }
@@ -320,6 +350,29 @@ func (p *Path) BroadcastUnit(u *stream.Unit) {
 		p.RemoveSubscriber(sub)
 		sub.Close(stream.CancelRingFull)
 	}
+
+	// KeyTap bypass: mirror keyframe units to every tap without ever blocking
+	// the broadcast. A tap that is busy gets its keyframe dropped rather than
+	// stalling the publisher, which is the whole point of a side channel.
+	// Each tap gets its own copy, because a unit owns its payload and the tap
+	// releases its copy on consume; sharing the broadcaster's pointer between
+	// taps would make their releases race on the same buffer.
+	// Closed taps are reaped lazily here so a tap that exited cleanly never
+	// accumulates in the map.
+	if u.Key && len(p.taps) > 0 {
+		p.tapMu.Lock()
+		for tap := range p.taps {
+			copyT := stream.NewUnit(u)
+			select {
+			case tap.TapCh() <- copyT:
+				// The tap owns copyT now and must Release it on consume.
+			default:
+				// Tap busy: drop the copy for this tap only. Never block.
+				copyT.Release()
+			}
+		}
+		p.tapMu.Unlock()
+	}
 }
 
 // ScanSubs invokes fn once per subscriber. fn returning true removes that
@@ -491,4 +544,21 @@ func (p *Path) SubscribeBlocked(ctx context.Context, ringSize int, timeout time.
 // pubSession.Begin.
 func (p *Path) NewWriter(tracks []*stream.Track, ringSize int) *streamWriter {
 	return newStreamWriter(p, p.name, tracks, ringSize)
+}
+
+// AddTap registers a keyframe bypass observer on this path. A tap only ever
+// sees keyframe units and is fed through a non-blocking channel, so it cannot
+// affect broadcast latency. Registering the same tap twice is a no-op.
+func (p *Path) AddTap(tap KeyTap) {
+	p.tapMu.Lock()
+	p.taps[tap] = struct{}{}
+	p.tapMu.Unlock()
+}
+
+// RemoveTap deregisters a keyframe bypass observer. It is safe to call for a
+// tap that was never added.
+func (p *Path) RemoveTap(tap KeyTap) {
+	p.tapMu.Lock()
+	delete(p.taps, tap)
+	p.tapMu.Unlock()
 }

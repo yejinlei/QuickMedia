@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -107,6 +108,11 @@ type Config struct {
 	SecurityFile string
 	// RecDir is the directory for MP4 recordings and VOD playback.
 	RecDir string
+	// SceneCutPaths enables scene segmentation on the comma-separated paths;
+	// empty disables the feature.
+	SceneCutPaths     string
+	SceneCutThreshold time.Duration
+	SceneCutMax       time.Duration
 }
 
 // LoadConfig applies the defaults and then the flags. An empty address binds an
@@ -165,6 +171,9 @@ func LoadConfig() *Config {
 	flag.StringVar(&configFile, "config", "", "optional JSON config file (see config.example.json)")
 	flag.StringVar(&c.SecurityFile, "security-file", "", "optional JSON file to persist security policies")
 	flag.StringVar(&c.RecDir, "recdir", "./recordings", "directory for MP4 recordings and /vod/ playback")
+	flag.StringVar(&c.SceneCutPaths, "scenecut", "", "comma-separated paths to run scene segmentation on (empty disables)")
+	flag.DurationVar(&c.SceneCutThreshold, "scenecut-threshold", 4*time.Second, "keyframe PTS gap that declares a scene cut")
+	flag.DurationVar(&c.SceneCutMax, "scenecut-max", 5*time.Minute, "hard ceiling on a scene segment length")
 	flag.Parse()
 	if configFile != "" {
 		if err := applyConfigFile(configFile, c); err != nil {
@@ -450,6 +459,19 @@ func run(c *Config) (runResult, error) {
 			}
 		})
 	}
+
+	// Scene segmentation is an Agent operations capability: it attaches to
+	// configured paths as an ordinary kernel subscriber and writes scene MP4s
+	// without re-encoding. When enabled, it contributes its own /metrics lines
+	// and an /api/v1/scenecut management endpoint.
+	sceneMgr := startSceneCuts(mgr, filepath.Join(c.RecDir, "scenes"), splitCSV(c.SceneCutPaths), c.SceneCutThreshold, c.SceneCutMax)
+	if c.SceneCutPaths != "" {
+		ctrlProviders = append(ctrlProviders, sceneCutProvider(sceneMgr))
+		// The scene-cut management API is admin-gated like the other control
+		// endpoints: starting segmentation on a path is an operational action.
+		mux.Handle("/api/v1/scenecut/", sec.AdminMiddleware(http.HandlerFunc(sceneMgr.handleSceneCutAPI)))
+		mux.Handle("/api/v1/scenecut", sec.AdminMiddleware(http.HandlerFunc(sceneMgr.handleSceneCutAPI)))
+	}
 	ctrlHandler = newControlHandler(mgr, sec, time.Now(), ctrlProviders...)
 
 	// Every address here is what the listener bound to, not what was
@@ -478,7 +500,7 @@ func run(c *Config) (runResult, error) {
 	if ristSrv != nil {
 		closers = append(closers, func() { _ = ristSrv.Close() })
 	}
-	closers = append(closers, pullMgr.Close, cnode.Close, mgr.Close)
+	closers = append(closers, pullMgr.Close, cnode.Close, sceneMgr.Close, mgr.Close)
 
 	return runResult{
 		RTSP:    rtspSrv.Addr(),
