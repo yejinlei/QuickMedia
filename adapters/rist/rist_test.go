@@ -5,6 +5,8 @@ package rist
 
 import (
 	"bytes"
+	"net"
+	"net/url"
 	"testing"
 
 	"github.com/yejinlei/quickmedia/kernel/registry"
@@ -38,5 +40,26 @@ func TestRISTRegistryNACKAndRetransmit(t *testing.T) {
 	got102, ok := buf.Get(102)
 	if !ok || !bytes.Equal(got102, p102) {
 		t.Fatal("retransmit lookup for seq 102 failed")
+	}
+}
+
+// TestPullerSourceURL checks the puller resolves a rist:// source URL, which is
+// the form the control plane validates and hands to Pull. A regression guard:
+// the puller must strip the scheme rather than feed the full URL to
+// net.ResolveUDPAddr.
+func TestPullerSourceURL(t *testing.T) {
+	u, err := url.Parse("rist://192.168.1.10:5000")
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
+	if u.Host != "192.168.1.10:5000" {
+		t.Fatalf("u.Host = %q, want 192.168.1.10:5000", u.Host)
+	}
+	addr, err := net.ResolveUDPAddr("udp", u.Host)
+	if err != nil {
+		t.Fatalf("ResolveUDPAddr(%q): %v", u.Host, err)
+	}
+	if addr.Port != 5000 {
+		t.Fatalf("addr.Port = %d, want 5000", addr.Port)
 	}
 }

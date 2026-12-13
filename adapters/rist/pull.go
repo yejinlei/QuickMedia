@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/url"
 	"sync"
 	"time"
 
@@ -38,9 +39,17 @@ func (puller) Scheme() string { return "rist" }
 // is the whole transport. A gap in the received sequence numbers is answered
 // with a Generic NACK, which is the retransmission half of the protocol.
 func (puller) Pull(ctx context.Context, mgr *path.Manager, source, localPath string, onRunning func()) error {
-	uaddr, err := net.ResolveUDPAddr("udp", source)
+	u, err := url.Parse(source)
 	if err != nil {
-		return fmt.Errorf("rist: parse source %s: %w", source, err)
+		return fmt.Errorf("rist: parse source: %w", err)
+	}
+	addr := u.Host
+	if addr == "" {
+		return fmt.Errorf("rist: source missing host:port: %q", source)
+	}
+	uaddr, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return fmt.Errorf("rist: parse source %s: %w", addr, err)
 	}
 	conn, err := net.DialUDP("udp", nil, uaddr)
 	if err != nil {
