@@ -557,7 +557,7 @@ go build -o quickmedia ./cmd/quickmedia
         <div class="qm-nonbrowser">
           <div class="qm-nb"><code>RTSP / RTMP / SRT / RIST</code> 属于推流或原生播放协议，浏览器无内置解复用器。可用 FFmpeg/VLC 拉流，或由 QuickMedia 转成上方的 WebRTC / FLV / HLS / DASH / fMP4 / TS。</div>
           <div class="qm-nb"><code>MoQ / QUIC</code> 需要支持 WebTransport + MoQ 的专用客户端；当前 <code>/moq</code> 是 GOP 对象流调试端点，不是普通 &lt;video&gt; 地址。</div>
-          <div class="qm-nb"><code>H.265 / AV1 / Opus</code> 是否可播取决于浏览器、MSE 与设备硬解；服务端不满足封装条件时卡片会显示具体错误，可换 H.264/AAC 流验证。</div>
+          <div class="qm-nb"><code>H.265 / AV1 / Opus</code> 是否可播取决于浏览器、MSE 与设备硬解。QuickMedia 已在 WebRTC (WHIP/WHEP) 接通 H.265（RFC 7798，尚未经真实浏览器端到端验证）；HLS 侧默认 MPEG-TS 变体只承载 H.264 视频，H.265/AV1 需服务端以 <code>-fmp4hls</code> 或 <code>-llhls</code> 启动。服务端不满足封装条件时卡片会显示具体错误，可换 H.264/AAC 流验证。</div>
         </div>
 
         <h2 style="font-size:18px;color:var(--accent);margin-bottom:12px">📡 如何推各种流（自动根据上方地址生成）</h2>
@@ -665,7 +665,7 @@ go build -o quickmedia ./cmd/quickmedia
       { id: 'whep',     name: 'WebRTC',    sub: 'WHEP · 极低延迟', kind: 'webrtc' },
       { id: 'wsflv',    name: 'WS-FLV',    sub: 'mpegts.js',       kind: 'flv', ws: true },
       { id: 'httpflv',  name: 'HTTP-FLV',  sub: 'mpegts.js',       kind: 'flv' },
-      { id: 'hls',      name: 'HLS',       sub: 'TS · -llhls 时 fMP4', kind: 'hls' },
+      { id: 'hls',      name: 'HLS',       sub: 'TS · H.265 需 -fmp4hls/-llhls', kind: 'hls' },
       { id: 'llhls',    name: 'LL-HLS',    sub: '低延迟模式 · 需 -llhls', kind: 'hls', ll: true },
       { id: 'dash',     name: 'MPEG-DASH', sub: 'dash.js · CMAF',  kind: 'dash' },
       { id: 'fmp4',     name: 'HTTP-fMP4', sub: 'dash.js · CMAF',  kind: 'dash' },
@@ -892,6 +892,9 @@ go build -o quickmedia ./cmd/quickmedia
       }
       if (/HTTP 401|HTTP 403/i.test(msg)) return '鉴权失败：请填写正确 Token，或检查 IP 黑白名单';
       if (/HTTP 404/i.test(msg)) return '流不存在或尚未发布：先推流并点击“刷新在线流”';
+      if (/MPEG-TS variant of HLS|HLS supports H\.264 video only/i.test(msg)) {
+        return '该流是 H.265/AV1，但服务端 HLS 用的是 MPEG-TS 变体（仅 H.264）。请用 -fmp4hls 或 -llhls 启动后重试，或换 H.264 推流';
+      }
       if (/HEVC|H\.265/i.test(msg)) return msg; // already an actionable HEVC hint
       if (/HTTP 415/i.test(msg)) return '服务端不接受该编码/ SDP：建议使用 H.264 + AAC';
       if (/HTTP 503/i.test(msg)) return '等待编码参数或首个分片超时：请从关键帧开始推流';
@@ -1072,12 +1075,15 @@ go build -o quickmedia ./cmd/quickmedia
             if (codec === 'h265' || codec === 'hevc') {
               // HEVC is delivered as fMP4/CMAF with an hvcC box. hls.js / dash.js
               // negotiate it, but the browser decoder must support HEVC to render.
+              // The server's MPEG-TS HLS variant cannot carry it at all, so the
+              // HLS card additionally needs -fmp4hls or -llhls on the server.
               if (demoHevcSupported()) {
                 note = ' · HEVC: 浏览器已支持（dash.js/hls.js 可播）';
               } else {
                 note = ' · HEVC: 当前浏览器不支持，DASH/HLS 需硬件或系统解码器';
                 warn = true;
               }
+              note += ' · HLS 需服务端 -fmp4hls 或 -llhls';
             } else if (!['h264', 'aac'].includes(codec)) {
               note = ' · 浏览器支持需实测';
               warn = true;
@@ -1175,6 +1181,10 @@ go build -o quickmedia ./cmd/quickmedia
   -f flv rtmp://${host}:1935/${p}</code></pre>
         <p><strong>4. WebRTC WHIP 推流（OBS 30+ / 浏览器；HTTPS 或 localhost 才能取摄像头）：</strong></p>
         <pre><code>WHIP Server URL: ${location.protocol}//${host}:${port}/whip?path=${p}</code></pre>
+        <p><strong>4b. H.265 (HEVC) 推流：</strong>WebRTC WHIP 直接接受 H.265；HLS 侧需服务端以 <code>-fmp4hls</code> 或 <code>-llhls</code> 启动（MPEG-TS 变体仅 H.264）。示例（RTSP 推 + 服务端 <code>-fmp4hls</code>）：</p>
+        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
+  -c:v libx265 -preset ultrafast -x265-params keyint=25:min-keyint=25 -c:a aac \\
+  -f rtsp -rtsp_transport tcp rtsp://${host}:8554/${p}</code></pre>
         <p><strong>5. 本地文件循环推成 H.264 + AAC（替换 input.mp4）：</strong></p>
         <pre><code>ffmpeg -re -stream_loop -1 -i input.mp4 -c:v libx264 -g 50 -c:a aac \\
   -f rtsp -rtsp_transport tcp rtsp://${host}:8554/${p}</code></pre>
