@@ -461,11 +461,11 @@ go build -o quickmedia ./cmd/quickmedia
         <div class="qm-toolbar">
           <div class="qm-field span-host">
             <label for="demoHost">服务 Host</label>
-            <input id="demoHost" value="" placeholder="留空 = 当前站点" oninput="updatePushCmds()" />
+            <input id="demoHost" value="" placeholder="留空 = 本机 127.0.0.1（本站为服务时自动用当前站点）" oninput="updatePushCmds()" />
           </div>
           <div class="qm-field span-port">
             <label for="demoPort">HTTP 端口</label>
-            <input id="demoPort" value="" placeholder="留空 = 当前" oninput="updatePushCmds()" />
+            <input id="demoPort" value="" placeholder="留空 = 当前端口（非本站时 8080）" oninput="updatePushCmds()" />
           </div>
           <div class="qm-field span-path">
             <label for="demoPath">流路径</label>
@@ -486,7 +486,7 @@ go build -o quickmedia ./cmd/quickmedia
             <button class="btn btn-secondary" style="padding:8px 14px;font-size:13px" onclick="demoStopAll()">■ 全部停止</button>
             <button class="btn btn-secondary" style="padding:8px 14px;font-size:13px" onclick="demoRefreshStreams()">↻ 刷新在线流</button>
             <button class="btn btn-secondary" style="padding:8px 14px;font-size:13px" onclick="demoCheckAll()">⚡ 协议连通性预检</button>
-            <span class="qm-hint" id="demoSummary">未连接 · 建议先启动推流</span>
+            <span class="qm-hint" id="demoSummary">正在探测当前站点是否为本服务…</span>
           </div>
         </div>
         <div class="qm-codecs" id="demoCodecs"><span class="qm-codec">等待读取轨道编码…</span></div>
@@ -564,6 +564,7 @@ go build -o quickmedia ./cmd/quickmedia
         if (!document.getElementById('protocolGrid').children.length) demoRenderCards();
         updatePushCmds();
         demoRefreshStreams();
+        demoProbeOrigin(); // async: may flip the base URL and re-fetch paths
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
@@ -623,6 +624,103 @@ go build -o quickmedia ./cmd/quickmedia
     ];
     const demoPlayers = {};
 
+    // HEVC (H.265) MSE capability, probed once per session. Browsers that can
+    // play HEVC expose a supported codec string for video/mp4; Safari always
+    // can, Chromium/Firefox usually need hardware or a platform codec. When it
+    // is unsupported the DASH/HLS cards can still negotiate the stream, but the
+    // decoder will refuse to render, so we surface a clear hint instead of a
+    // cryptic MediaError. Probe results are cached: `null` = not yet probed.
+    let qmHevcCap = null;
+    function demoHevcSupported() {
+      if (qmHevcCap !== null) return qmHevcCap;
+      let ok = false;
+      try {
+        const mse = window.MediaSource;
+        const candidates = [
+          'video/mp4; codecs="hev1.1.6.L93.B0"',
+          'video/mp4; codecs="hvc1.1.6.L93.B0"',
+          'video/mp4; codecs="hev1"',
+          'video/mp4; codecs="hvc1"',
+        ];
+        ok = !!(mse && mse.isTypeSupported &&
+          candidates.some(c => mse.isTypeSupported(c)));
+      } catch (_) { ok = false; }
+      qmHevcCap = ok;
+      return ok;
+    }
+    // The codec string reported to MSE / <video> for an HEVC track. We try to
+    // be specific when the track's parameters carry a profile, else fall back to
+    // the generic hev1 codec string. The server sends hvcC in the fMP4/HLS init
+    // segment, so the codec string is advisory; the important thing is the
+    // browser actually claims HEVC support.
+    function demoHevcCodecString(track) {
+      const prof = (track && track.Params && track.Params['profile']) || '';
+      const lvl = (track && track.Params && track.Params['level']) || '';
+      const base = prof ? `hev1.1.${prof}` : 'hev1';
+      return 'video/mp4; codecs="' + base + (lvl ? '.' + lvl : '') + '.B0"';
+    }
+    // Cache of the last /api/v1/paths payload so a play attempt can look up the
+    // codecs of the path it is about to open, without another round trip.
+    let qmLastPaths = [];
+    // hevcTracksFor returns the HEVC video tracks of the path about to be played,
+    // so we can warn before a decoder rejects the stream as a vague MediaError.
+    function qmHevcTracksFor() {
+      const p = (document.getElementById('demoPath').value.trim() || 'live/cam1').replace(/^\/+/, '');
+      const rec = qmLastPaths.find(x => x.Name === p) || qmLastPaths.find(x => x.Name === p.replace(/^\/+/, ''));
+      const trks = (rec && rec.Tracks) || [];
+      return trks.filter(t => {
+        const c = String(t.Codec || '').toLowerCase();
+        return (c === 'h265' || c === 'hevc') && (!t.Kind || t.Kind === 0);
+      });
+    }
+    // Throws a clear message when the path is HEVC but the browser cannot decode
+    // HEVC. Otherwise a bare MediaError is all the player ever shows.
+    function demoAssertHevcPlayable() {
+      const trks = qmHevcTracksFor();
+      if (!trks.length) return;
+      if (demoHevcSupported()) return;
+      const str = trks.map(t => demoHevcCodecString(t)).join(' / ');
+      throw new Error('当前浏览器不支持 HEVC/H.265（探测到轨道 ' + str + '）：换 H.264 推流，或用支持硬件 HEVC 的浏览器/系统解码器');
+    }
+
+    // Whether the page origin is itself a QuickMedia server. Probed once on
+    // load; null means "not yet decided". When the page is a static doc site
+    // (e.g. GitHub Pages) the probe fails and demoBase falls back to a local
+    // QuickMedia instead of pointing stream URLs at the static origin.
+    let qmSameOrigin = null;
+    let qmProbePromise = null;
+    async function demoProbeOrigin() {
+      if (qmProbePromise) return qmProbePromise;
+      qmProbePromise = (async () => {
+        const loc = location;
+        if (loc.protocol === 'file:') { qmSameOrigin = false; return false; }
+        try {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 2500);
+          const r = await fetch(loc.origin + '/api/v1/health', { signal: ctrl.signal, cache: 'no-store' });
+          clearTimeout(t);
+          const body = await r.json().catch(() => null);
+          qmSameOrigin = r.ok && body && body.status === 'ok';
+        } catch (_) {
+          qmSameOrigin = false;
+        }
+        if (qmSameOrigin) {
+          // The page is served by QuickMedia itself; re-point the demo at it.
+          if (!document.getElementById('demoHost').value.trim()) {
+            updatePushCmds();
+            demoRefreshStreams();
+          }
+        } else {
+          const hint = document.getElementById('demoSummary');
+          if (hint && hint.textContent.indexOf('服务可达') !== 0) {
+            hint.textContent = '当前站点不是 QuickMedia 服务：已回退到 127.0.0.1:8080，请在 Host 填写实际媒体服务地址（本机演示可留空直接播放）。';
+          }
+        }
+        return qmSameOrigin;
+      })();
+      return qmProbePromise;
+    }
+
     function escapeHTML(s) {
       return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
@@ -633,11 +731,15 @@ go build -o quickmedia ./cmd/quickmedia
       const portRaw = document.getElementById('demoPort').value.trim();
       const p = (document.getElementById('demoPath').value.trim() || 'live/cam1').replace(/^\/+/, '');
       const tok = document.getElementById('demoToken').value.trim();
-      const h = hostRaw || (fileMode ? '127.0.0.1' : (loc.hostname || '127.0.0.1'));
-      const port = portRaw || (hostRaw || fileMode ? '8080' : (loc.port || (loc.protocol === 'https:' ? '443' : '80')));
-      const scheme = hostRaw || fileMode ? 'http:' : loc.protocol;
+      // Only treat "same site" as the media origin once the probe has proven it
+      // is QuickMedia. A static doc site would otherwise become the stream URL
+      // (a /live/*.flv request against it answers 405 and never plays).
+      const hostOnQM = qmSameOrigin === true;
+      const h = hostRaw || (hostOnQM ? loc.hostname : (fileMode ? '127.0.0.1' : '127.0.0.1'));
+      const port = portRaw || (hostRaw || fileMode || !hostOnQM ? '8080' : (loc.port || (loc.protocol === 'https:' ? '443' : '80')));
+      const scheme = hostRaw || fileMode || !hostOnQM ? 'http:' : loc.protocol;
       const hostname = h.includes(':') && !h.startsWith('[') ? `[${h}]` : h;
-      const sameOrigin = !hostRaw && !portRaw && !fileMode;
+      const sameOrigin = !hostRaw && !portRaw && hostOnQM;
       const http = sameOrigin ? loc.origin : `${scheme}//${hostname}:${port}`;
       const ws = http.replace(/^http/, 'ws');
       return { h, port, p, tok, http, ws };
@@ -740,6 +842,7 @@ go build -o quickmedia ./cmd/quickmedia
       }
       if (/HTTP 401|HTTP 403/i.test(msg)) return '鉴权失败：请填写正确 Token，或检查 IP 黑白名单';
       if (/HTTP 404/i.test(msg)) return '流不存在或尚未发布：先推流并点击“刷新在线流”';
+      if (/HEVC|H\.265/i.test(msg)) return msg; // already an actionable HEVC hint
       if (/HTTP 415/i.test(msg)) return '服务端不接受该编码/ SDP：建议使用 H.264 + AAC';
       if (/HTTP 503/i.test(msg)) return '等待编码参数或首个分片超时：请从关键帧开始推流';
       if (/not supported|Unsupported|codec/i.test(msg)) return '当前浏览器/MSE 不支持该编码或封装：换 H.264/AAC 或使用 WebRTC';
@@ -767,6 +870,7 @@ go build -o quickmedia ./cmd/quickmedia
       demoSetURL(id, url);
       demoSetState(id, 'connecting', proto.kind === 'webrtc' ? 'SDP 协商 / ICE 连接中…' : '连接中…');
       try {
+        if (proto.kind !== 'webrtc') demoAssertHevcPlayable();
         if (proto.kind === 'webrtc') await demoPlayWHEP(id, url, t0);
         else if (proto.kind === 'flv' || proto.kind === 'ts') demoPlayMSE(id, url, proto.kind, t0);
         else if (proto.kind === 'hls') demoPlayHLS(id, url, t0, proto.ll);
@@ -898,6 +1002,7 @@ go build -o quickmedia ./cmd/quickmedia
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
         const paths = data.paths || [];
+        qmLastPaths = paths;
         const prev = sel.value;
         sel.innerHTML = '<option value="">— 选择在线流 —</option>' + paths.map(x => {
           const codecs = (x.Tracks || []).map(t => t.Codec).join('+');
@@ -911,13 +1016,30 @@ go build -o quickmedia ./cmd/quickmedia
           box.innerHTML = `<span class="qm-codec warn">当前路径未发布 / 无轨道（在线 ${paths.length} 路）</span>`;
         } else {
           box.innerHTML = tracks.map(t => {
-            const unsupported = !['h264', 'aac'].includes(String(t.Codec).toLowerCase());
-            return `<span class="qm-codec${unsupported ? ' warn' : ''}">${escapeHTML(t.Kind === 0 ? 'video' : 'audio')}: ${escapeHTML(t.Codec)} · track ${t.ID}${unsupported ? ' · 浏览器支持需实测' : ''}</span>`;
+            const codec = String(t.Codec).toLowerCase();
+            let note = '';
+            let warn = false;
+            if (codec === 'h265' || codec === 'hevc') {
+              // HEVC is delivered as fMP4/CMAF with an hvcC box. hls.js / dash.js
+              // negotiate it, but the browser decoder must support HEVC to render.
+              if (demoHevcSupported()) {
+                note = ' · HEVC: 浏览器已支持（dash.js/hls.js 可播）';
+              } else {
+                note = ' · HEVC: 当前浏览器不支持，DASH/HLS 需硬件或系统解码器';
+                warn = true;
+              }
+            } else if (!['h264', 'aac'].includes(codec)) {
+              note = ' · 浏览器支持需实测';
+              warn = true;
+            }
+            return `<span class="qm-codec${warn ? ' warn' : ''}">${escapeHTML(t.Kind === 0 ? 'video' : 'audio')}: ${escapeHTML(t.Codec)} · track ${t.ID}${note}</span>`;
           }).join('');
         }
         document.getElementById('demoSummary').textContent = `服务可达 · ${paths.length} 条路径 · ${new Date().toLocaleTimeString()}`;
       } catch (err) {
-        document.getElementById('demoSummary').textContent = '路径 API 不可用：' + demoFriendlyError(err);
+        document.getElementById('demoSummary').textContent = qmSameOrigin === false
+          ? '当前站点不是 QuickMedia 服务：请在 Host 填写媒体服务地址（本机演示可留空，默认 127.0.0.1:8080）'
+          : '路径 API 不可用：' + demoFriendlyError(err);
       }
     }
 
