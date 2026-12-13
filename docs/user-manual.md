@@ -1,6 +1,6 @@
 # QuickMedia 用户手册
 
-> 版本：v0.x-dev | 适配二进制：`cmd/quickmedia` 单文件 | 架构细节见 `architecture-manual.md`
+> 版本：v0.3.0 | 适配二进制：`cmd/quickmedia` 单文件 | 架构细节见 `architecture-manual.md`
 
 ---
 
@@ -11,7 +11,7 @@
 3. [协议全景](#3-协议全景)
 4. [推拉流工作流](#4-推拉流工作流)
 5. [推流案例（FFmpeg）](#5-推流案例ffmpeg)
-6. [拉流案例（FFmpeg）](#6-拉流案例ffmpeg)
+6. [拉流案例](#6-拉流案例)
 7. [完整应用场景](#7-完整应用场景)
 8. [安全策略](#8-安全策略)
 9. [Web 控制台与 API](#9-web-控制台与-api)
@@ -270,6 +270,7 @@ flowchart LR
         MGR["Path Manager"]
         REG["Codec Registry"]
         RING["Ring Buffer<br/>(零拷贝)"]
+        PULL["kernel/pull 注册表<br/>8 种原生拉流"]
     end
 
     subgraph 拉流协议
@@ -293,6 +294,7 @@ flowchart LR
     REG --> TS
     REG --> FMP4
     REG --> WHEP
+    PULL --> MGR
 
     style RTSP fill:#ff9966
     style RTMP fill:#ff9966
@@ -307,7 +309,21 @@ flowchart LR
     style MGR fill:#66b3ff,stroke:#0066cc,stroke-width:2px
     style REG fill:#66b3ff,stroke:#0066cc,stroke-width:2px
     style RING fill:#66b3ff,stroke:#0066cc,stroke-width:2px
+    style PULL fill:#66b3ff,stroke:#0066cc,stroke-width:2px
 ```
+
+**主动拉流（pull）**：QuickMedia 原生支持以下协议从远端**拉**流，无需 ffmpeg 中转（详见[第 6 节](#6-拉流案例)）：
+
+| 协议 | Scheme | 说明 |
+|------|--------|------|
+| RTSP | `rtsp://` | 标准 RTSP 拉流 |
+| RTMP | `rtmp://` | 标准 RTMP 拉流 |
+| SRT | `srt://` | Caller 模式拨号拉流 |
+| RIST | `rist://` | 拨号拉流（含 NACK 重传） |
+| WebRTC | `webrtc://` | WHEP 拉流 |
+| MoQ | `moq://` | Media over QUIC 拉流 |
+| UDP | `udp://` | UDP MPEG-TS 监听 |
+| GB/T 28181 | `gb28181://` | SIP REGISTER + INVITE + PS-over-RTP |
 
 ### 3.2 编解码支持
 
@@ -445,7 +461,9 @@ ffmpeg -re -f lavfi -i testsrc2=size=1280x720:rate=25 \
 
 ---
 
-## 6. 拉流案例（FFmpeg）
+## 6. 拉流案例
+
+### 6.1 HTTP 拉流（播放器）
 
 ```bash
 # HTTP-FLV 低延迟拉
@@ -463,6 +481,109 @@ ffmpeg -i http://127.0.0.1:8080/ts/camera01 -f null -
 # 带 Token (自动传播到分片)
 ffmpeg -i "http://host:8080/live/camera01/index.m3u8?token=secret123" -f null -
 ```
+
+### 6.2 原生主动拉流（QuickMedia 从远端拉）
+
+QuickMedia 自身可**主动**从远端拉流，全程零 ffmpeg 中转：直接建立协议会话、拆包、重组，把拉到的码流注入本地路径。通过 `/api/v1/pulls` 管理（见 [9.2](#92-control-api)）。
+
+> **鉴权**：`/api/v1/pulls` 属管理面，需 admin token（`?token=...` 或 `Authorization: Bearer ...`，见 [8.1](#81-三层安全热更新)）。以下示例为简洁省略 token。
+
+#### 协议与 URL 一览
+
+| 协议 | Scheme 示例 | 必填参数 | 可选参数 |
+|------|-------------|----------|----------|
+| RTSP | `rtsp://host:554/live/cam` | — | 标准 RTSP URL |
+| RTMP | `rtmp://host:1935/live/cam` | — | 标准 RTMP URL |
+| SRT | `srt://host:9000?streamid=read:live/a` | — | `streamid`（默认 `read:<path>`）、`latency`（毫秒） |
+| RIST | `rist://host:5000` | — | — |
+| WebRTC | `webrtc://host:8080?path=live/a` | `path` | userinfo 作 Bearer 凭据 |
+| MoQ | `moq://host:8080?path=live/a` | `path` | userinfo 作 Bearer 凭据 |
+| UDP | `udp://:5000` | host:port | MPEG-TS 监听 |
+| GB/T 28181 | `gb28181://host:5060?deviceid=...&domain=...&channel=...&password=...` | `deviceid`、`domain` | `channel`、`catalog`、`password`、`realm`、`username` |
+
+#### 各协议示例
+
+**RTSP 拉流**（拉摄像机源进 QuickMedia，自动发布到本地路径 `cctv01`）：
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/pulls \
+  -H "Content-Type: application/json" \
+  -d '{"path": "cctv01", "source": "rtsp://192.168.1.101:554/stream1"}'
+```
+
+**RTMP 拉流**：
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/pulls \
+  -H "Content-Type: application/json" \
+  -d '{"path": "room01", "source": "rtmp://upstream:1935/live/room01"}'
+```
+
+**SRT 拉流**（Caller 拨号，`streamid` 缺省为 `read:<path>`）：
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/pulls \
+  -H "Content-Type: application/json" \
+  -d '{"path": "edge01", "source": "srt://upstream:9000?streamid=read:edge01"}'
+```
+
+**RIST 拉流**（拨号 + 自动 NACK 重传）：
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/pulls \
+  -H "Content-Type: application/json" \
+  -d '{"path": "remote01", "source": "rist://upstream:5000"}'
+```
+
+**WebRTC 拉流**（WHEP；上游鉴权可用 userinfo 携带）：
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/pulls \
+  -H "Content-Type: application/json" \
+  -d '{"path": "cam01", "source": "webrtc://upstream:8080?path=live/cam01"}'
+# 带凭据: webrtc://user:pass@upstream:8080?path=live/cam01
+```
+
+**MoQ 拉流**（Media over QUIC）：
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/pulls \
+  -H "Content-Type: application/json" \
+  -d '{"path": "moq01", "source": "moq://upstream:8080?path=live/moq01"}'
+```
+
+**UDP MPEG-TS 监听**（被动收流，`udp://` 的 "pull" 即监听）：
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/pulls \
+  -H "Content-Type: application/json" \
+  -d '{"path": "ts01", "source": "udp://:5000"}'
+```
+
+**GB/T 28181 拉流**（平台侧 UAC：REGISTER 注册 → INVITE 视频通道 → 收 PS-over-RTP）：
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/pulls \
+  -H "Content-Type: application/json" \
+  -d '{
+    "path": "gb-cam01",
+    "source": "gb28181://192.168.1.20:5060?deviceid=34020000002000000001&domain=34020000002000000000&channel=34020000001320000001&password=123456"
+  }'
+```
+
+> **说明**：`deviceid` 是 QuickMedia 自身的平台 ID（SIP From），`domain` 是设备的 SIP 域（设备 server ID），`channel` 是待拉取视频通道（SIP To），`password` 用于 GB/T 28181 digest（`MD5(password + realm + deviceID)`）。仅 H.264/H.265/AAC 受支持。
+
+#### 管理
+
+```bash
+# 查看所有拉流任务与状态（credentials 自动脱敏）
+curl http://127.0.0.1:8080/api/v1/pulls
+
+# 删除/停止
+curl -X DELETE "http://127.0.0.1:8080/api/v1/pulls?path=cctv01"
+```
+
+断线自动重连（2s 退避）。
 
 ---
 
@@ -482,7 +603,7 @@ flowchart LR
 
     subgraph QuickMedia Server
         direction TB
-        RTSP_IN["RTSP :18554"]
+        PULL_IN["原生拉流<br/>RTSP / GB28181"]
         HTTP_OUT["HTTP :18080"]
     end
 
@@ -490,24 +611,28 @@ flowchart LR
     Browser[Chrome<br/>HTTP-FLV]
     VLC[VLC<br/>RTSP]
 
-    CCTV1 --> RTSP_IN
-    CCTV2 --> RTSP_IN
-    CCTV3 --> RTSP_IN
-    RTSP_IN --> HTTP_OUT
+    CCTV1 --> PULL_IN
+    CCTV2 --> PULL_IN
+    CCTV3 --> PULL_IN
+    PULL_IN --> HTTP_OUT
     HTTP_OUT --> iOS
     HTTP_OUT --> Browser
-    RTSP_IN --> VLC
+    PULL_IN --> VLC
 ```
 
 ```bash
 # 启动
-./quickmedia -rtsp :18554 -http :18080 -segdur 2s
+./quickmedia -http :18080 -segdur 2s
 
-# 每台摄像机拉进 QuickMedia (后台)
-ffmpeg -re -rtsp_transport tcp -i rtsp://192.168.1.101:554/stream1 \
-  -c copy -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:18554/cctv01 &
-ffmpeg -re -rtsp_transport tcp -i rtsp://192.168.1.102:554/stream1 \
-  -c copy -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:18554/cctv02 &
+# 每台摄像机由 QuickMedia 自己拉进（原生 RTSP 拉流，无 ffmpeg 中转）
+curl -X POST http://127.0.0.1:18080/api/v1/pulls -H "Content-Type: application/json" \
+  -d '{"path": "cctv01", "source": "rtsp://192.168.1.101:554/stream1"}'
+curl -X POST http://127.0.0.1:18080/api/v1/pulls -H "Content-Type: application/json" \
+  -d '{"path": "cctv02", "source": "rtsp://192.168.1.102:554/stream1"}'
+
+# 或从其他协议拉（GB/T 28181 设备直接拉，无需 SDK 中转）
+curl -X POST http://127.0.0.1:18080/api/v1/pulls -H "Content-Type: application/json" \
+  -d '{"path": "cctv03", "source": "gb28181://192.168.1.20:5060?deviceid=34020000002000000001&domain=34020000002000000000&channel=34020000001320000003&password=123456"}'
 
 # API 批量查看
 curl -s http://127.0.0.1:18080/api/v1/paths | python3 -m json.tool
@@ -600,13 +725,13 @@ done
 # 批量看
 curl -s http://127.0.0.1:18080/api/v1/paths | jq '.paths[] | {Name, UnitsRead, Track: .Tracks[0].Codec}'
 
-# 主动拉流代理 (QuickMedia 自己向远端拉)
-curl -X POST http://127.0.0.1:18080/api/v1/pullproxy/paths \
+# 主动拉流代理 (QuickMedia 自己向远端拉，任意受支持协议)
+curl -X POST http://127.0.0.1:18080/api/v1/pulls \
   -H "Content-Type: application/json" \
-  -d '{"url": "rtsp://10.0.0.99:8554/remote-cam", "name": "external/cam01"}'
+  -d '{"path": "external/cam01", "source": "rtsp://10.0.0.99:8554/remote-cam"}'
 
 # 取消代理
-curl -X DELETE http://127.0.0.1:18080/api/v1/pullproxy/paths/external/cam01
+curl -X DELETE "http://127.0.0.1:18080/api/v1/pulls?path=external/cam01"
 ```
 
 ### 7.5 SRT 跨公网稳定传输
@@ -831,10 +956,19 @@ QuickMedia 默认以结构化 `slog` 输出到 stderr，标准库 `log` 也汇�
 # 活跃路径
 curl http://127.0.0.1:8080/api/v1/paths
 
-# 拉流代理
-curl -X POST http://127.0.0.1:8080/api/v1/pullproxy/paths \
-  -d '{"url": "rtsp://remote:18554/cam01", "name": "external/cam01"}'
-curl -X DELETE http://127.0.0.1:8080/api/v1/pullproxy/paths/external/cam01
+# 拉流代理 (原生多协议拉流，走 kernel/pull 注册表)
+# 管理面需 admin token: ?token= 查询参数 或 Authorization: Bearer
+curl -X POST http://127.0.0.1:8080/api/v1/pulls?token=ops-admin-key \
+  -H "Content-Type: application/json" \
+  -d '{"path": "external/cam01", "source": "rtsp://remote:18554/cam01"}'
+curl -X DELETE "http://127.0.0.1:8080/api/v1/pulls?path=external/cam01&token=ops-admin-key"
+
+# 列出所有拉流任务
+curl "http://127.0.0.1:8080/api/v1/pulls?token=ops-admin-key"
+# 响应: {"pulls":[{"path":"external/cam01","source":"rtsp://remote:18554/cam01",
+#                 "status":"running","last_error":""}]}
+#   status: connecting / running / reconnecting / failed
+#   source 中的 passphrase 自动脱敏
 
 # 录像控制
 curl -X POST http://127.0.0.1:8080/api/v1/paths/cam01/record/start -d '{}'

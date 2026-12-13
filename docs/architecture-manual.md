@@ -26,7 +26,7 @@ QuickMedia 的架构可以用两套互补的视角理解：
 flowchart TB
     CMD["cmd/quickmedia<br/>单二进制装配 / Control API / 安全策略 / Web UI (/ui/)"]
     CLUSTER["cluster/<br/>Peer Mesh 目录 / Singleflight 级联回源 / 防环路"]
-    L3["L3 协议适配层 (adapters/)<br/>RTSP(S) / RTMP(S) / HTTP-FLV / WS-FLV / HLS(LL-HLS) / WebRTC / SRT / MPEG-TS / MoQ"]
+    L3["L3 协议适配层 (adapters/)<br/>RTSP(S) / RTMP(S) / HTTP-FLV / WS-FLV / HLS(LL-HLS) / WebRTC / SRT / MPEG-TS / MoQ / RIST / GB28181<br/>kernel/pull 原生拉流注册表"]
     L2["L2 编解码与封装层 (container/)<br/>H.264 / H.265 / AAC / Opus / AnnexB / FLV / TS / Transcode"]
     L1["L1 传输层 (transport/)<br/>TCP/UDP Listener / TLS 配置"]
     L5["L5 媒体内核 (kernel/)<br/>stream (Unit) / path (状态机) / registry (注册表) / clock (NTP)"]
@@ -68,6 +68,7 @@ flowchart LR
         UDP["UDP / 组播 MPEG-TS"]
         BROWSER_PUB["浏览器 WHIP"]
         PEER_IN["集群其他节点"]
+        REMOTE["远端拉流源<br/>RTSP/RTMP/SRT/RIST/WebRTC/MoQ/UDP/GB28181"]
     end
 
     subgraph Access["协议接入 L3"]
@@ -76,7 +77,8 @@ flowchart LR
         SRT["SRT Listener / Caller"]
         WEB["WHIP / WebRTC"]
         TSIN["MPEG-TS / Raw RTP"]
-        SIP["GB28181 SIP 核心"]
+        SIP["GB28181 SIP<br/>REGISTER + INVITE"]
+        PULL["kernel/pull 注册表<br/>原生拉流"]
     end
 
     subgraph Kernel["协议无关媒体内核 L5"]
@@ -110,8 +112,11 @@ flowchart LR
     UDP --> TSIN
     BROWSER_PUB --> WEB
     PEER_IN --> REG
+    REMOTE --> PULL
+    REMOTE --> SIP
 
     RTSP & RTMP & SRT & WEB & TSIN & SIP --> REG
+    PULL --> REG
     REG --> MGR --> PATH --> UNIT
     UNIT --> CLOCK
     UNIT --> H264 & AAC
@@ -329,7 +334,7 @@ flowchart LR
     end
 
     I_RTSP & I_RTMP & I_SRT & I_WHIP & I_TS & I_CLUSTER --> ADP
-    I_GB -.->|"SIP 核心 / 未挂载"| ADP
+    I_GB -->|"GB28181 puller<br/>PS-over-RTP"| ADP
     PACK --> O_RTSP & O_RTMP & O_FLV & O_HLS & O_FMP4 & O_WHEP & O_TS & O_MOQ & O_SRT
     PACK -->|"H.264 + AAC CMAF 分片"| O_DASH
     CORE --> REC
@@ -362,14 +367,15 @@ flowchart LR
 | **WebRTC WHIP** | 支持 | — | `POST /whip?path=...` | 已挂载；基于 Pion，SDP 一次往返，非 trickle ICE |
 | **WebRTC WHEP** | — | 支持 | `POST /whep?path=...` | 已挂载；面向 H.264/H.265 + Opus，无隐式转码；B 帧 H.264 会按协商拒绝；H.265 已实现但未端到端验证 |
 | **SRT** | 支持 | 支持 | UDP `:9000`，`streamid=publish\|read:<path>` | Listener 已挂载；基于 `gosrt`，MPEG-TS over SRT、ARQ、可选加密与鉴权 |
-| **SRT Caller 拉流** | 支持主动回源 | — | `/api/v1/pulls` | 动态任务、自动重连，无需外部 FFmpeg |
+| **SRT Caller 拉流** | 支持主动回源 | — | `/api/v1/pulls` | 已挂载；`adapters/srt/pull.go` 原生 SRT 拨号拉流，自动重连，无需外部 FFmpeg |
 | **UDP MPEG-TS** | 支持 | — | `/api/v1/pulls` 创建 `udp://...` 任务；也可调用 `StartUDPReceiver` | 支持 UDP 接收、TS 解复用和 H.264/H.265/AAC 转 `Unit` |
 | **HTTP-TS / WS-TS** | — | 支持 | `/ts/<path>.ts` | 已挂载；HTTP 与 WebSocket 共用 TS 流处理 |
 | **MPEG-DASH** | — | 部分完成：CMAF 分片可解码，实时 MPD 播放未闭环 | `/dash/<path>/manifest.mpd`、`init.mp4`、`chunk-N.m4s` | 动态 MPD + H.264/AAC CMAF 分片；保留最近 12 段并传播鉴权 query。真实 FFmpeg 推流的单分片及多分片拼接可由 FFmpeg 解码（仍有音频 DTS 非单调告警），但 FFmpeg 直接打开动态 MPD 仍出现分片时间/加载错误，不能视为完整 DASH 播放。H.265/Opus、多码率自适应与完整 UTC 时间轴也未实现 |
 | **HTTP-fMP4** | — | 支持 H.264 + AAC | `/fmp4/<path>.mp4` | 与 DASH 共享分段器，持续输出 `ftyp+moov` 与 `moof+mdat`；客户端断开或空闲超时后退订 |
 | **MoQ 风格对象流** | — | 支持 | `GET /moq?path=<path>` | 已挂载；按关键帧划分 Group 的自定义二进制对象流，经 HTTP/1.1、HTTP/2 输出。HTTP/3 需外层 QUIC/HTTP3 服务，当前主程序不是完整标准 MoQ 栈 |
-| **RIST** | 组件 | 组件 | 无默认监听端口 | 已实现 TR-06-1 相关的 RTP 序号、RTCP Generic NACK 编解码和有界重传缓冲；未在 `main.go` 挂载完整 RIST 会话服务 |
-| **GB/T 28181** | SIP 核心 | SIP 核心 | 无默认 SIP 端口 | 已实现 RFC 3261 消息解析、响应构建及 REGISTER/INVITE/ACK/BYE 相关注释与测试；完整注册目录、信令事务、PS/RTP 接入仍需外围会话服务 |
+| **RIST** | 组件 | 组件 | `/api/v1/pulls`（`rist://` 拉流） | `adapters/rist`：实现 TR-06-1 相关的 RTP 序号、RTCP Generic NACK 编解码和有界重传缓冲；`pull.go` 提供原生 RIST 拨号拉流（`rist://host:port`），经 `/api/v1/pulls` 挂载 |
+| **GB/T 28181** | 支持主动拉流 | — | `/api/v1/pulls`（`gb28181://` 拉流） | `adapters/gb28181`：RFC 3261 SIP 事务栈（REGISTER digest → INVITE → ACK），QuickMedia 作为平台侧 UAC 向设备拉流，收 MPEG-2 PS-over-RTP（H.264/H.265/AAC）；PS demuxer 跨 RTP 包重组 AU。经 `kernel/pull` 注册表挂载 |
+| **RTSP / RTMP / WebRTC / MoQ 拉流** | 支持主动回源 | — | `/api/v1/pulls`（`rtsp://`、`rtmp://`、`webrtc://`、`moq://`） | 各 `adapters/*/pull.go`：原生拨号拉流，自动重连，经 `kernel/pull` 注册表挂载 |
 | **Raw RTP** | Receiver 组件 | — | `StartRawRTPReceiver` | 提供 UDP RTP 解析/接收组件及测试，未作为主程序独立监听协议 |
 | **TS 零解封装透传** | Hub 组件 | Hub 组件 | `NewPassthroughHub` | 提供原始 188 字节 TS chunk 的非阻塞广播与基准；当前未看到它接入主程序的 UDP→HTTP/WS 全链路。通用 HTTP-TS 仍走解复用/重封装路径 |
 | **集群内部协议** | 支持跨节点回源 | 支持跨节点播放 | `/_cluster/heartbeat`、`/_cluster/pull` | 已挂载；Peer Mesh 流目录、Singleflight、防环路、空闲回源回收 |
@@ -473,8 +479,8 @@ flowchart LR
 - **广电与自适应扩展**（`adapters/rist`、`adapters/dash`、`container/ertmp.go`）：提供 RIST Simple Profile 相关的 RFC 4585 NACK 与重传缓冲组件、DASH 动态 MPD 与 H.264/AAC CMAF 分片、HTTP-fMP4、HTTP-TS/WS-TS (`/ts/`)，以及 Enhanced-RTMP 的 H.265/AV1/VP9 FourCC 工具。各能力的完整接线程度见 2.6 节矩阵。
 - **标准 MP4 录像、点播与抽帧截图**（`container/recorder/mp4.go`、`cmd/quickmedia/vod.go`）：支持 faststart MP4 无损录制、HTTP Range Seek 点播 (`/vod/`)、实时 JPEG 抽帧 (`/api/v1/snap`) 与旧录像自动清理。
 - **非标流容错层**（`container/sanitizer.go`、`cmd/quickmedia/compat.go`）：`TimestampSanitizer` 平滑修复非标编码器零/倒退/跳变时间戳；顶层中间件自动归一化异常多斜杠路径并统一放行 CORS 预检。
-- **GB/T 28181 SIP 核心**（`adapters/gb28181/sip.go`）：零外部依赖 RFC 3261 SIP 信令解析与响应构建，以 `registry.Adapter` 形态接入（`kernel/` diff = 0）。
-- **动态主动拉流代理**（`cmd/quickmedia/pullproxy.go`）：通过 `/api/v1/pulls` 动态管理 SRT Caller 与 UDP MPEG-TS 常驻拉流任务，内置自动重连。
+- **GB/T 28181 拉流接入**（`adapters/gb28181/`）：QuickMedia 作为平台侧 UAC，经 `gb28181://` 源向设备 SIP server 发起 REGISTER（GB/T 28181 digest：`MD5(password + realm + deviceID)`）→ INVITE（SDP offer，`m=video <port> RTP/AVP 96` + `a=rtpmap:96 PS/90000` + `a=recvonly`）→ ACK，随后在本地 RTP 端口收 MPEG-2 **PS-over-RTP**。`ps.go` 的 PS demuxer 处理 H.264/H.265/AAC、跨 RTP 包重组 AU（`PES_packet_length` 追踪残包）；`sip_client.go` 以 Via `branch` 为键的事务栈保证两个 REGISTER 与 INVITE 不串号；`rtp.go` 解析 RTP 头（CSRC/扩展/padding）。`kernel/` diff = 0。
+- **动态主动拉流代理**（`cmd/quickmedia/pullproxy.go` + `kernel/pull/`）：`kernel/pull` 定义协议无关 `Puller` 接口（`Scheme()` + `Pull(ctx, mgr, source, localPath, onRunning)`），各协议在 `init()` 注册；`/api/v1/pulls` 通过注册表按 URL scheme 解析到具体 puller，**不再按协议名特判**。已注册 8 种：`rtsp`、`rtmp`、`srt`、`rist`、`moq`、`webrtc`、`udp`、`gb28181`。任务内置自动重连（2s 指数退避），凭据自动脱敏。
 - **热更新安全引擎**（`cmd/quickmedia/security.go`）：基于读写锁 + 原子计数器实现 IP/CIDR 黑白名单与推流/拉流 Token 校验，统一覆盖 HTTP 出口与 SRT 入口，支持 `PUT /api/v1/security` 热更新与 `-security-file` 持久化落盘。
 - **可观测三件套**：
   - Control API（`/api/v1/health`、`/api/v1/paths`、`/api/v1/cluster`、`/api/v1/pulls`、`/api/v1/security`）
@@ -528,6 +534,7 @@ flowchart LR
         SRT["srt session"]
         RIST["rist datagram"]
         RTMP["rtmp session"]
+        PULL["pull 拉流<br/>rtsp/rtmp/srt/rist/webrtc/moq/udp/gb28181"]
     end
     subgraph K["kernel/path<br/>mgr.Publish / mgr.Play"]
         PUB["SinkRequest"]
@@ -537,6 +544,7 @@ flowchart LR
     SRT --> PUB
     RIST --> PUB
     RTMP --> PUB
+    PULL --> PUB
     KERN["kernel/stream<br/>Unit + ctx"] --> MEDIA["media plane"]
     PUB --> KERN
     TRACE["observability/trace<br/>L(ctx).Info/..."]
