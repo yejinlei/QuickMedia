@@ -11,6 +11,8 @@ QuickMedia 提供与 TiDB tiup 相同的两段式一键安装模型。`qm` 是�
 第 2 段  qm 通过 SSH 部署到远端
         qm component install <name> -host <ip>     # 单机单组件
         qm cluster deploy -f topology.yaml         # 多节点集群
+
+配套     qm cluster template > topology.yaml       # 生成部署模板
 ```
 
 与 tiup 的差异：QuickMedia 集群无中心依赖（无 PD/TiKV 等价物），节点靠 `-cluster-peers` 互连，所以 `qm cluster deploy` 只需逐节点 scp 二进制 + 下发配置 + systemd 启动，比 TiDB 集群轻量。
@@ -71,11 +73,41 @@ qm component install node_exporter -host 10.0.0.11
 | `grafana` | dl.grafana.com | 内置 QuickMedia 仪表盘 |
 | `node_exporter` | prometheus/node_exporter | 主机指标 |
 
+自定义安装与配置（参考 tiup 的组件参数，均可选）：
+
+```bash
+# 把 prometheus 装到自定义目录，改用自定义端口
+qm component install prometheus -host 10.0.0.11 \
+  -install-dir /opt/prometheus -config-dir /etc/prometheus \
+  -data-dir /var/lib/prometheus -listen-port 9191
+
+# 用自定义配置覆盖 qm 生成的 prometheus.yml
+qm component install prometheus -host 10.0.0.11 -config ./my-prometheus.yml
+```
+
+| flag | 默认 | 说明 |
+|------|------|------|
+| `-install-dir` | 组件默认 | 覆盖二进制目录 |
+| `-config-dir` | `/etc/quickmedia` | 覆盖配置目录 |
+| `-data-dir` | `/var/lib/quickmedia` | 覆盖数据目录 |
+| `-listen-port` | 组件默认 | 覆盖监听端口 |
+| `-config <file>` | 生成的配置 | 用文件内容替换生成配置 |
+
 列表 / 卸载：
 
 ```bash
 qm component list -host 10.0.0.11
 qm component uninstall prometheus -host 10.0.0.11
+```
+
+### 生成部署模板
+
+tiup 有 `cluster template`，qm 对应地提供 `qm cluster template`，输出一份可直接编辑的拓扑骨架（含两个示例节点、可观测栈与 `components` 段），改好后再部署：
+
+```bash
+qm cluster template > topology.yaml
+# 编辑 topology.yaml（节点、端口、组件覆盖）
+qm cluster deploy -f topology.yaml
 ```
 
 ### 多节点集群
@@ -106,6 +138,14 @@ qm cluster destroy -f topology.yaml           # 卸载全部节点
 | `installs[].fmp4` | `false` | 开启 fMP4 HLS（H.265 需要） |
 | `observability.prometheus/grafana/node_exporter` | `false` | 启用对应可观测组件 |
 | `observability.data_dir` | `/var/lib/quickmedia/observability` | 可观测数据目录 |
+| `components.<id>.install_dir` | 组件默认 | 覆盖组件二进制目录 |
+| `components.<id>.config_dir` | 组件默认 | 覆盖组件配置目录 |
+| `components.<id>.data_dir` | 组件默认 | 覆盖组件数据目录 |
+| `components.<id>.port` | 组件默认 | 覆盖组件监听端口 |
+| `components.<id>.version` | 组件默认 | 固定组件版本 |
+| `components.<id>.config` | 生成的配置 | 替换生成的配置文件 |
+
+`components` 段按组件 ID（`quickmedia` / `prometheus` / `grafana` / `node_exporter`）逐项覆盖，未写出的项保持组件默认。这是 qm 对 tiup per-role 段的对应物：一处集中管理每个组件的安装与配置。
 
 ### 连接参数
 
@@ -116,8 +156,13 @@ qm cluster destroy -f topology.yaml           # 卸载全部节点
 | `-host` | 必填 | 目标主机 |
 | `-port` | `22` | SSH 端口 |
 | `-user` | `root` | SSH 用户 |
-| `-ssh-key` | `~/.ssh/id_ed25519` | 私钥路径 |
+| `-ssh-key` | `~/.ssh/id_ed25519` | 私钥路径（有则优先） |
+| `-password` | 无 | 密码认证（无 `-ssh-key` 时使用） |
 | `-insecure` | `false` | 跳过 host key 校验（不推荐） |
+
+### 下载加速
+
+`qm` 在目标机上自动探测多个 GitHub 镜像（ghfast / gh-proxy / ghproxy / mirror.ghproxy）的延迟，按最快优先下载 release 资产，无需人工指定。镜像列表在目标机缓存 24 小时，后续组件安装零探测；直连 GitHub CDN 仅在镜像全部失败时兜底。
 
 ## 发布接线
 
@@ -127,3 +172,5 @@ qm cluster destroy -f topology.yaml           # 卸载全部节点
 
 - `cmd/qm` 不 import kernel / adapters / container，与媒体服务解耦，可独立演进。
 - 组件安装统一走 `cmd/qm/components.go` 的注册表，可观测组件因此是一等公民。
+- 组件的 `Setup` / `Unit` 一律从 `ComponentContext` 取路径，不写死目录，因此拓扑与 CLI 的自定义参数才能真正生效。
+- `qm cluster template` 生成的模板本身必须是可解析的合法拓扑（有测试守护），保证 `template > topology.yaml && deploy -f` 直接可用。

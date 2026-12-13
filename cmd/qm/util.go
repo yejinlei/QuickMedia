@@ -28,24 +28,29 @@ providers:
 }
 
 // grafanaINI renders the minimal grafana.ini qm ships. Only the pieces that
-// must deviate from Grafana defaults are set: the data directory and a random
-// admin secret. The dashboard provider is external (provisioning/dashboards),
-// so Grafana needs no in-file provider config.
-func grafanaINI() []byte {
-	return []byte(`[paths]
-data = /var/lib/quickmedia/grafana
-logs = /var/lib/quickmedia/grafana/log
-plugins = /var/lib/quickmedia/grafana/plugins
+// must deviate from Grafana defaults are set: the data directory, the listen
+// port, and a random admin secret. The dashboard provider is external
+// (provisioning/dashboards), so Grafana needs no in-file provider config.
+// dataDir and configDir come from the install context so a topology can move
+// Grafana's state and config without editing the rendered file.
+func grafanaINI(dataDir, configDir string, port int) []byte {
+	if port == 0 {
+		port = 3000
+	}
+	return []byte(fmt.Sprintf(`[paths]
+data = %s/grafana
+logs = %s/grafana/log
+plugins = %s/grafana/plugins
 
 [server]
 http_addr = 0.0.0.0
-http_port = 3000
+http_port = %d
 
 [security]
 admin_user = admin
 admin_password = quickmedia
 
 [dashboards]
-default_home_dashboard_path = /etc/quickmedia/grafana/dashboards/quickmedia.json
-`)
+default_home_dashboard_path = %s/grafana/dashboards/quickmedia.json
+`, dataDir, dataDir, dataDir, port, configDir))
 }

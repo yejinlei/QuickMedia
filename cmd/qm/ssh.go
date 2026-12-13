@@ -10,7 +10,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -185,8 +187,13 @@ func (s *SSH) Close() error {
 func downloadToRemote(s *SSH, url, remotePath string) error {
 	var lastErr error
 	tmp := remotePath + ".qm.dl"
-	for _, u := range downloadCandidates(url) {
-		if _, err := s.Run(fmt.Sprintf("rm -f %s && curl -fsSL --connect-timeout 15 --max-time 600 --retry 2 -o %s %s", quote(tmp), quote(tmp), quote(u))); err != nil {
+	for _, u := range downloadCandidates(s, url) {
+		// Each candidate gets a bounded window. A throttled mirror would
+		// otherwise stall a deploy for the full --max-time before the next
+		// candidate is tried, and several mirrors in sequence can add up to
+		// tens of minutes. 180s is enough for a cold mirror to fetch a large
+		// artifact or prove it is useless.
+		if _, err := s.Run(fmt.Sprintf("rm -f %s && curl -fsSL --connect-timeout 15 --max-time 180 --retry 2 -o %s %s", quote(tmp), quote(tmp), quote(u))); err != nil {
 			lastErr = err
 			continue
 		}
@@ -198,17 +205,183 @@ func downloadToRemote(s *SSH, url, remotePath string) error {
 	return lastErr
 }
 
-// downloadCandidates lists the URLs to try for one artifact, mirror first. The
-// direct GitHub release CDN (objects.githubusercontent.com) is frequently
-// throttled to a few KB/s from many regions, turning a 14 MB artifact into a
-// 40-minute download, while a mirror in the same region is near-native speed.
-// Trying the mirror first keeps a deploy from stalling. Only GitHub URLs are
-// rewritten; everything else is fetched directly.
-func downloadCandidates(url string) []string {
-	if strings.HasPrefix(url, "https://github.com/") {
-		return []string{"https://ghfast.top/" + url, url}
+// githubMirrors are the proxies tried for GitHub release artifacts. The order
+// here is only the fallback when no probe has run; once a host has been
+// probed, the measured ranking wins.
+var githubMirrors = []string{
+	"https://ghfast.top/",
+	"https://gh-proxy.com/",
+	"https://ghproxy.net/",
+	"https://mirror.ghproxy.com/",
+}
+
+// downloadCandidates lists the URLs to try for one artifact, ordered fastest
+// first. It probes the GitHub mirrors once per process and caches the result,
+// so the first component install pays a short latency cost and every install
+// after it reuses the ranking with no further probe. Only GitHub URLs are
+// routed through mirrors; everything else is fetched directly.
+func downloadCandidates(s *SSH, url string) []string {
+	if !strings.HasPrefix(url, "https://github.com/") {
+		return []string{url}
 	}
-	return []string{url}
+	probeMirrors(s, url)
+	return cachedCandidates(s.cfg.Host, url)
+}
+
+// mirrorProbe is one mirror's measured latency for a small range request.
+type mirrorProbe struct {
+	mirror   string
+	duration time.Duration
+}
+
+// probeResult caches the per-host mirror ranking for the life of the process.
+type probeResult struct {
+	order []string
+}
+
+var (
+	probeMu      sync.Mutex
+	probeResults = map[string]*probeResult{}
+)
+
+// mirrorOrderPath is where the target host keeps its cached mirror ranking, so
+// the second qm invocation on a host does not re-probe. The file is plain text:
+// a millisecond timestamp on the first line, then one mirror per line.
+func mirrorOrderPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = "/root"
+	}
+	return filepath.Join(home, ".qm", "mirror-order")
+}
+
+// remoteMirrorOrder reads a cached ranking off the target host, returning nil if
+// there is none or it has expired. Probing is cheap but not free - four mirrors
+// times eight seconds - and a host that installs several components is a whole
+// series of separate qm processes, each of which would otherwise re-probe.
+func remoteMirrorOrder(s *SSH) []string {
+	out, err := s.Run(fmt.Sprintf("cat %s 2>/dev/null", quote(mirrorOrderPath())))
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) < 2 {
+		return nil
+	}
+	age, err := time.ParseDuration(strings.TrimSpace(lines[0]) + "ms")
+	if err != nil || age > 24*time.Hour {
+		return nil
+	}
+	order := make([]string, 0, len(lines)-1)
+	for _, l := range lines[1:] {
+		if l = strings.TrimSpace(l); l != "" {
+			order = append(order, l)
+		}
+	}
+	if len(order) == 0 {
+		return nil
+	}
+	return order
+}
+
+// writeMirrorOrder persists a ranking on the target host so later qm runs skip
+// the probe.
+func writeMirrorOrder(s *SSH, order []string) {
+	var buf bytes.Buffer
+	fmt.Fprintf(&buf, "%d\n", time.Now().UnixMilli())
+	for _, m := range order {
+		buf.WriteString(m + "\n")
+	}
+	path := mirrorOrderPath()
+	if _, err := s.Run(fmt.Sprintf("mkdir -p %s", quote(filepath.Dir(path)))); err != nil {
+		return
+	}
+	_ = s.Upload(path, buf.Bytes())
+}
+
+// probeMirrors measures each GitHub mirror's latency from the target host by
+// requesting a tiny byte range of the artifact URL (a 200-byte slice of a
+// possibly huge file), then records a fastest-first ordering. A mirror that
+// fails or times out sinks to the bottom. The probe runs once per host per
+// process and once per host per day on the host itself; later calls are
+// no-ops, which keeps multi-component installs from re-probing on every
+// artifact.
+func probeMirrors(s *SSH, url string) {
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	host := s.cfg.Host
+	if _, ok := probeResults[host]; ok {
+		return
+	}
+
+	if order := remoteMirrorOrder(s); order != nil {
+		probeResults[host] = &probeResult{order: order}
+		return
+	}
+
+	probes := make([]mirrorProbe, 0, len(githubMirrors))
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	for _, m := range githubMirrors {
+		wg.Add(1)
+		go func(mirror string) {
+			defer wg.Done()
+			start := time.Now()
+			// -r 0-199 pulls only the first 200 bytes, so the probe cost is
+			// bounded by round-trip latency, not by artifact size. --max-time
+			// keeps a dead mirror from hanging the probe.
+			cmd := fmt.Sprintf(
+				"curl -fsSL --connect-timeout 8 --max-time 8 -r 0-199 -o /dev/null %s 2>/dev/null",
+				quote(mirror+url),
+			)
+			if _, err := s.Run(cmd); err != nil {
+				mu.Lock()
+				probes = append(probes, mirrorProbe{mirror: mirror, duration: 24 * time.Hour})
+				mu.Unlock()
+				return
+			}
+			mu.Lock()
+			probes = append(probes, mirrorProbe{mirror: mirror, duration: time.Since(start)})
+			mu.Unlock()
+		}(m)
+	}
+	wg.Wait()
+
+	sort.SliceStable(probes, func(i, j int) bool {
+		return probes[i].duration < probes[j].duration
+	})
+	order := make([]string, 0, len(probes))
+	for _, p := range probes {
+		order = append(order, p.mirror)
+	}
+	writeMirrorOrder(s, order)
+	probeResults[host] = &probeResult{order: order}
+}
+
+// cachedCandidates returns the probe-ranked mirror URLs followed by the direct
+// URL, reusing the recorded ordering for host. If no probe has run yet (a
+// direct call before probeMirrors), it falls back to the static list.
+func cachedCandidates(host, url string) []string {
+	// A non-GitHub source (Grafana downloads from dl.grafana.com) has no mirror
+	// route; prefixing it with one would produce an invalid URL.
+	if !strings.HasPrefix(url, "https://github.com/") {
+		return []string{url}
+	}
+	probeMu.Lock()
+	res := probeResults[host]
+	probeMu.Unlock()
+
+	var order []string
+	if res != nil {
+		order = res.order
+	} else {
+		order = githubMirrors
+	}
+	out := make([]string, 0, len(order)+1)
+	for _, m := range order {
+		out = append(out, m+url)
+	}
+	return append(out, url)
 }
 
 // remotePlatform reports the GOOS/GOARCH names of the remote host, used to pick

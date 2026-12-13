@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -101,6 +102,47 @@ func TestPrometheusConfig(t *testing.T) {
 	}
 }
 
+func TestCachedCandidatesGitHubMirrorsFirst(t *testing.T) {
+	got := cachedCandidates("host-a", "https://github.com/yejinlei/QuickMedia/releases/download/v0.2.0/quickmedia-linux-amd64")
+	if len(got) != len(githubMirrors)+1 {
+		t.Fatalf("candidates = %d, want %d", len(got), len(githubMirrors)+1)
+	}
+	if !strings.HasPrefix(got[0], githubMirrors[0]) {
+		t.Fatalf("first candidate %q is not a mirror", got[0])
+	}
+	if got[len(got)-1] != "https://github.com/yejinlei/QuickMedia/releases/download/v0.2.0/quickmedia-linux-amd64" {
+		t.Fatalf("last candidate is not the direct URL: %q", got[len(got)-1])
+	}
+}
+
+// A non-GitHub source must never be routed through a GitHub mirror: Grafana
+// downloads from dl.grafana.com and would silently break.
+func TestCachedCandidatesNonGitHubDirect(t *testing.T) {
+	got := cachedCandidates("host-a", "https://dl.grafana.com/oss/release/grafana-11.1.0.linux-amd64.tar.gz")
+	if len(got) != 1 || got[0] != "https://dl.grafana.com/oss/release/grafana-11.1.0.linux-amd64.tar.gz" {
+		t.Fatalf("non-github candidates = %v", got)
+	}
+}
+
+// A probed ranking must be honored over the static list: after probeMirrors
+// records a best order for a host, cachedCandidates returns it first.
+func TestCachedCandidatesUsesProbeRanking(t *testing.T) {
+	url := "https://github.com/prometheus/prometheus/releases/download/v3.17.0/prometheus-3.17.0.linux-amd64.tar.gz"
+	probeResults["host-b"] = &probeResult{order: []string{"https://gh-proxy.com/"}}
+	defer delete(probeResults, "host-b")
+
+	got := cachedCandidates("host-b", url)
+	if len(got) != 2 {
+		t.Fatalf("candidates = %d, want 2", len(got))
+	}
+	if got[0] != "https://gh-proxy.com/"+url {
+		t.Fatalf("probe ranking ignored: first = %q", got[0])
+	}
+	if got[1] != url {
+		t.Fatalf("direct URL not last: %q", got[1])
+	}
+}
+
 func TestSystemdUnitRelocated(t *testing.T) {
 	u := systemdUnit("/opt/quickmedia/quickmedia", "/etc/quickmedia/config.json")
 	s := string(u)
@@ -109,5 +151,73 @@ func TestSystemdUnitRelocated(t *testing.T) {
 	}
 	if !strings.Contains(s, "Restart=always") || !strings.Contains(s, "LimitNOFILE=1048576") {
 		t.Fatalf("unit missing restart/no-file:\n%s", s)
+	}
+}
+
+func TestApplyOverride(t *testing.T) {
+	opts := installOptions{targets: []string{":8080"}}
+	ov := &ComponentOverride{
+		InstallDir: "/data/prom",
+		ConfigDir:  "/data/etc",
+		DataDir:    "/data/state",
+		Port:       9191,
+		Version:    "v3.17.0",
+		Config:     "global:\n  scrape_interval: 10s\n",
+	}
+	got := applyOverride(opts, ov)
+	if got.installDir != "/data/prom" || got.configDir != "/data/etc" || got.dataDir != "/data/state" {
+		t.Fatalf("dirs not applied: %+v", got)
+	}
+	if got.port != 9191 || got.version != "v3.17.0" {
+		t.Fatalf("port/version not applied: %+v", got)
+	}
+	if string(got.config) != ov.Config {
+		t.Fatalf("config not applied: %q", got.config)
+	}
+	// The caller's options must not be mutated; a later component should start
+	// clean.
+	if opts.installDir != "" || opts.configDir != "" {
+		t.Fatalf("opts mutated in place: %+v", opts)
+	}
+}
+
+func TestDefaultTopologyTemplate(t *testing.T) {
+	tpl := defaultTopologyTemplate()
+	for _, want := range []string{"installs:", "cluster_peers:", "observability:", "components:", "prometheus:", "node_exporter:", "grafana:"} {
+		if !strings.Contains(tpl, want) {
+			t.Fatalf("template missing %q", want)
+		}
+	}
+
+	// The generated template must itself be a valid topology: an operator who
+	// runs "qm cluster template > topology.yaml && qm cluster deploy -f
+	// topology.yaml" gets a working file, not a parse error. The commented-out
+	// observability/components blocks are inert, and the two installs render a
+	// two-node cluster.
+	tmp, err := os.CreateTemp("", "qm-tpl-*.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(tpl); err != nil {
+		t.Fatal(err)
+	}
+	_ = tmp.Close()
+
+	tp, err := loadTopology(tmp.Name())
+	if err != nil {
+		t.Fatalf("template does not parse: %v", err)
+	}
+	if len(tp.Installs) != 2 {
+		t.Fatalf("template installs = %d, want 2", len(tp.Installs))
+	}
+}
+
+func TestGrafanaINI(t *testing.T) {
+	out := string(grafanaINI("/var/lib/qm", "/etc/qm", 3001))
+	for _, want := range []string{"/var/lib/qm/grafana", "http_port = 3001", "/etc/qm/grafana/dashboards/quickmedia.json"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("grafana.ini missing %q:\n%s", want, out)
+		}
 	}
 }

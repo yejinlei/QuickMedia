@@ -28,11 +28,39 @@ type Component struct {
 	// archive is unpacked on the remote host and the binary moved to BinPath.
 	// Distinct from Archive: those artifacts are a directory tree, not one file.
 	TarBinary bool
-	// Setup renders the extra files a component needs (config, provisioning).
-	Setup func(c *SSH, targets []string) error
-	// Unit renders the systemd unit. dataDir is where the component keeps its
-	// mutable state; it is empty for components that need none.
-	Unit func(dataDir string) []byte
+	// Setup renders the extra files a component needs (config, provisioning),
+	// using the resolved paths from ctx.
+	Setup func(c *SSH, ctx *ComponentContext) error
+	// Unit renders the systemd unit from ctx.
+	Unit func(ctx *ComponentContext) []byte
+}
+
+// ComponentContext is the resolved, fully-defaulted description of one
+// component install on one host. It is the qm analogue of tiup's per-component
+// deployment context: the caller supplies only what it wants to change, and the
+// rest falls back to the component's defaults. Setup and Unit never touch
+// hardcoded paths; they read BinPath, ConfigDir and DataDir from here, which is
+// what makes "install prometheus under /data/prom with its config in /data/etc"
+// a real option instead of a string edit.
+type ComponentContext struct {
+	// Targets are the scrape targets a component needs to know about (the
+	// quickmedia nodes for Prometheus).
+	Targets []string
+	// BinPath is where the component's executable lives.
+	BinPath string
+	// InstallDir is BinPath's parent, kept for components that unpack a tree.
+	InstallDir string
+	// ConfigDir is where the component's config files go.
+	ConfigDir string
+	// DataDir is where the component keeps its mutable state.
+	DataDir string
+	// Port is the listen port, zero when the component has none or the default
+	// applies.
+	Port int
+	// Config is a caller-supplied replacement for the config qm would render.
+	// Non-nil wins, which lets a topology file ship an operator's own scrape
+	// config or ini instead of the generated one.
+	Config []byte
 }
 
 // installOptions carries the overrides for one component install. Everything
@@ -40,12 +68,18 @@ type Component struct {
 // the component's default pattern, and an empty DataDir falls back to the
 // per-component default.
 type installOptions struct {
-	targets []string
-	version string
-	asset   string
-	dataDir string
-	goos    string
-	goarch  string
+	targets    []string
+	version    string
+	asset      string
+	dataDir    string
+	configDir  string
+	installDir string
+	goos       string
+	goarch     string
+	// config, when set, replaces the config qm renders for the component.
+	config []byte
+	// port overrides the component's default listen port.
+	port int
 }
 
 // componentRegistry is the set of components qm knows how to install.
@@ -59,14 +93,14 @@ var componentRegistry = map[string]Component{
 			Asset: "quickmedia-*",
 		},
 		BinPath: "/opt/quickmedia/quickmedia",
-		Setup: func(s *SSH, _ []string) error {
-			if _, err := s.Run("mkdir -p /etc/quickmedia"); err != nil {
+		Setup: func(s *SSH, ctx *ComponentContext) error {
+			if _, err := s.Run(fmt.Sprintf("mkdir -p %s", quote(ctx.ConfigDir))); err != nil {
 				return fmt.Errorf("mkdir config dir: %w", err)
 			}
-			return s.Upload("/etc/quickmedia/config.json", defaultServerConfig())
+			return s.Upload(ctx.ConfigDir+"/config.json", defaultServerConfig())
 		},
-		Unit: func(_ string) []byte {
-			return systemdUnit("/opt/quickmedia/quickmedia", "/etc/quickmedia/config.json")
+		Unit: func(ctx *ComponentContext) []byte {
+			return systemdUnit(ctx.BinPath, ctx.ConfigDir+"/config.json")
 		},
 	},
 	"prometheus": {
@@ -80,24 +114,28 @@ var componentRegistry = map[string]Component{
 		BinPath: "/usr/local/bin/prometheus",
 		// Upstream ships a single executable inside a tar.gz, not a bare binary.
 		TarBinary: true,
-		Setup: func(s *SSH, targets []string) error {
-			if _, err := s.Run("mkdir -p /etc/quickmedia"); err != nil {
+		Setup: func(s *SSH, ctx *ComponentContext) error {
+			if _, err := s.Run(fmt.Sprintf("mkdir -p %s", quote(ctx.ConfigDir))); err != nil {
 				return fmt.Errorf("mkdir config dir: %w", err)
 			}
-			return s.Upload("/etc/quickmedia/prometheus.yml", prometheusConfig(targets))
+			cfg := ctx.Config
+			if cfg == nil {
+				cfg = prometheusConfig(ctx.Targets)
+			}
+			return s.Upload(ctx.ConfigDir+"/prometheus.yml", cfg)
 		},
-		Unit: func(dataDir string) []byte {
+		Unit: func(ctx *ComponentContext) []byte {
 			return []byte(fmt.Sprintf(`[Unit]
 Description=Prometheus
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/prometheus --config.file=/etc/quickmedia/prometheus.yml --storage.tsdb.path=%s
+ExecStart=%s --config.file=%s/prometheus.yml --storage.tsdb.path=%s
 Restart=always
 
 [Install]
 WantedBy=multi-user.target
-`, dataDir+"/prometheus"))
+`, ctx.BinPath, ctx.ConfigDir, ctx.DataDir+"/prometheus"))
 		},
 	},
 	"grafana": {
@@ -113,30 +151,38 @@ WantedBy=multi-user.target
 		// unpacked on the remote host and the binary runs from there. Prometheus
 		// and node_exporter are single binaries; quickmedia is bare too.
 		Archive: true,
-		Setup: func(s *SSH, _ []string) error {
-			if _, err := s.Run("mkdir -p /etc/quickmedia/grafana/dashboards /etc/quickmedia/grafana/provisioning/dashboards"); err != nil {
+		Setup: func(s *SSH, ctx *ComponentContext) error {
+			provDir := ctx.ConfigDir + "/provisioning/dashboards"
+			if _, err := s.Run(fmt.Sprintf("mkdir -p %s %s", quote(ctx.ConfigDir+"/dashboards"), quote(provDir))); err != nil {
 				return fmt.Errorf("mkdir grafana dir: %w", err)
 			}
-			if err := s.Upload("/etc/quickmedia/grafana/grafana.ini", grafanaINI()); err != nil {
+			cfg := ctx.Config
+			if cfg == nil {
+				cfg = grafanaINI(ctx.DataDir, ctx.ConfigDir, ctx.Port)
+			}
+			if err := s.Upload(ctx.ConfigDir+"/grafana.ini", cfg); err != nil {
 				return fmt.Errorf("grafana ini: %w", err)
 			}
-			if err := s.Upload("/etc/quickmedia/grafana/provisioning/dashboards/quickmedia.yaml", grafanaProvisioning("/etc/quickmedia/grafana/dashboards")); err != nil {
+			if err := s.Upload(provDir+"/quickmedia.yaml", grafanaProvisioning(ctx.ConfigDir+"/dashboards")); err != nil {
 				return fmt.Errorf("grafana provider: %w", err)
 			}
-			return s.Upload("/etc/quickmedia/grafana/dashboards/quickmedia.json", grafanaDashboard())
+			return s.Upload(ctx.ConfigDir+"/dashboards/quickmedia.json", grafanaDashboard())
 		},
-		Unit: func(_ string) []byte {
-			return []byte(`[Unit]
+		Unit: func(ctx *ComponentContext) []byte {
+			// Grafana needs a homepath for its bundled conf/public trees, which
+			// is the directory the archive unpacks into.
+			home := filepath.Dir(filepath.Dir(ctx.BinPath))
+			return []byte(fmt.Sprintf(`[Unit]
 Description=Grafana
 After=network.target
 
 [Service]
-ExecStart=/opt/quickmedia/bin/grafana server --homepath=/opt/quickmedia --config=/etc/quickmedia/grafana/grafana.ini
+ExecStart=%s server --homepath=%s --config=%s/grafana.ini
 Restart=always
 
 [Install]
 WantedBy=multi-user.target
-`)
+`, ctx.BinPath, home, ctx.ConfigDir))
 		},
 	},
 	"node_exporter": {
@@ -150,21 +196,21 @@ WantedBy=multi-user.target
 		BinPath: "/usr/local/bin/node_exporter",
 		// Upstream ships a single executable inside a tar.gz, not a bare binary.
 		TarBinary: true,
-		Setup: func(_ *SSH, _ []string) error {
+		Setup: func(_ *SSH, _ *ComponentContext) error {
 			return nil
 		},
-		Unit: func(_ string) []byte {
-			return []byte(`[Unit]
+		Unit: func(ctx *ComponentContext) []byte {
+			return []byte(fmt.Sprintf(`[Unit]
 Description=Node Exporter
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/node_exporter
+ExecStart=%s
 Restart=always
 
 [Install]
 WantedBy=multi-user.target
-`)
+`, ctx.BinPath))
 		},
 	},
 }
@@ -172,6 +218,12 @@ WantedBy=multi-user.target
 // defaultDataDir is where component state lives when a caller does not say.
 func defaultDataDir() string {
 	return "/var/lib/quickmedia"
+}
+
+// defaultConfigDir is where component config files live when a caller does not
+// say. It matches the config.json path the media server expects by default.
+func defaultConfigDir() string {
+	return "/etc/quickmedia"
 }
 
 // defaultServerConfig is the config.json a standalone "qm component install
@@ -219,7 +271,30 @@ func installComponentByID(cfg ConnConfig, id string, opts installOptions) error 
 		return err
 	}
 
-	if _, err := s.Run(fmt.Sprintf("mkdir -p %s", quote(filepath.Dir(c.BinPath)))); err != nil {
+	// Build the resolved install context. A caller (CLI flag or topology file)
+	// can move any component's install dir, config dir or data dir, and override
+	// its config and port; the defaults here keep the common case unchanged.
+	ctx := &ComponentContext{
+		Targets:    opts.targets,
+		BinPath:    c.BinPath,
+		InstallDir: filepath.Dir(c.BinPath),
+		ConfigDir:  defaultConfigDir(),
+		DataDir:    defaultDataDir(),
+		Port:       opts.port,
+		Config:     opts.config,
+	}
+	if opts.installDir != "" {
+		ctx.InstallDir = opts.installDir
+		ctx.BinPath = filepath.Join(opts.installDir, filepath.Base(c.BinPath))
+	}
+	if opts.configDir != "" {
+		ctx.ConfigDir = opts.configDir
+	}
+	if opts.dataDir != "" {
+		ctx.DataDir = opts.dataDir
+	}
+
+	if _, err := s.Run(fmt.Sprintf("mkdir -p %s", quote(ctx.InstallDir))); err != nil {
 		return fmt.Errorf("mkdir: %w", err)
 	}
 
@@ -229,15 +304,15 @@ func installComponentByID(cfg ConnConfig, id string, opts installOptions) error 
 	// The remote error is reported so a fallback is not silently taken.
 	// TarBinary components fetch a tarball (not a bare executable) to a temp
 	// archive and unpack it into BinPath.
-	remotePath := c.BinPath
+	remotePath := ctx.BinPath
 	if c.TarBinary {
-		remotePath = c.BinPath + ".tar.gz"
+		remotePath = ctx.BinPath + ".tar.gz"
 	}
 	remoteErr := downloadToRemote(s, assetURL, remotePath)
 	if remoteErr == nil {
 		fmt.Printf("downloaded %s on remote %s\n", id, cfg.Host)
 		if c.TarBinary {
-			if err := unpackTarBinaryRemote(s, remotePath, c.BinPath); err != nil {
+			if err := unpackTarBinaryRemote(s, remotePath, ctx.BinPath); err != nil {
 				return fmt.Errorf("unpack %s: %w", id, err)
 			}
 		}
@@ -252,7 +327,7 @@ func installComponentByID(cfg ConnConfig, id string, opts installOptions) error 
 		if c.Archive {
 			// The artifact is a tarball that unpacks a directory tree. Upload it,
 			// unpack into BinPath's parent, and let the remote binary run in place.
-			installDir := filepath.Dir(filepath.Dir(c.BinPath))
+			installDir := ctx.InstallDir
 			if _, err := s.Run(fmt.Sprintf("mkdir -p %s", quote(installDir))); err != nil {
 				return fmt.Errorf("mkdir install dir: %w", err)
 			}
@@ -278,26 +353,22 @@ func installComponentByID(cfg ConnConfig, id string, opts installOptions) error 
 			if err != nil {
 				return err
 			}
-			if err := s.Upload(c.BinPath, binBytes); err != nil {
+			if err := s.Upload(ctx.BinPath, binBytes); err != nil {
 				return fmt.Errorf("upload binary: %w", err)
 			}
-			if _, err := s.Run(fmt.Sprintf("chmod +x %s", quote(c.BinPath))); err != nil {
+			if _, err := s.Run(fmt.Sprintf("chmod +x %s", quote(ctx.BinPath))); err != nil {
 				return fmt.Errorf("chmod: %w", err)
 			}
 		}
 	}
 
 	if c.Setup != nil {
-		if err := c.Setup(s, opts.targets); err != nil {
+		if err := c.Setup(s, ctx); err != nil {
 			return fmt.Errorf("setup: %w", err)
 		}
 	}
 	if c.Unit != nil {
-		dataDir := opts.dataDir
-		if dataDir == "" {
-			dataDir = defaultDataDir()
-		}
-		if err := s.Upload("/etc/systemd/system/"+id+".service", c.Unit(dataDir)); err != nil {
+		if err := s.Upload("/etc/systemd/system/"+id+".service", c.Unit(ctx)); err != nil {
 			return fmt.Errorf("unit: %w", err)
 		}
 		if _, err := s.Run("systemctl daemon-reload && systemctl enable --now " + id); err != nil {

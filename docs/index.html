@@ -364,10 +364,11 @@
             <pre><code># 单机装一个组件（媒体服务或可观测组件皆可）
 qm component install quickmedia -host 10.0.0.11
 
-# 多节点集群：按拓扑文件部署全部节点 + 可观测栈
-qm cluster deploy -f deploy/topology.example.yaml
-qm cluster status -f deploy/topology.example.yaml</code></pre>
-            <p>节点靠 <code>-cluster-peers</code> 无中心互连（无 PD/TiKV 等价物），逐节点 scp 二进制 + systemd 托管 + 下发配置，比 tiup 更轻。</p>
+# 多节点集群：先出模板，改好再部署
+qm cluster template > topology.yaml
+qm cluster deploy -f topology.yaml
+qm cluster status -f topology.yaml</code></pre>
+            <p>节点靠 <code>-cluster-peers</code> 无中心互连（无 PD/TiKV 等价物），逐节点 scp 二进制 + systemd 托管 + 下发配置，比 tiup 更轻。模板里的 <code>components</code> 段可按组件自定义 <code>install_dir</code> / <code>data_dir</code> / <code>port</code> / <code>config</code>。</p>
           </div>
         </div>
       </div>

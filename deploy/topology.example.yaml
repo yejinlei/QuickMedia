@@ -44,3 +44,25 @@ observability:
   grafana: true
   node_exporter: true
   data_dir: /var/lib/quickmedia/observability
+
+# Per-component install and configuration overrides. Key by component ID
+# (quickmedia, prometheus, grafana, node_exporter). Every field is optional;
+# leave a section out entirely to keep that component's defaults.
+#
+#   install_dir   where the component's binary goes
+#   config_dir    where its config files go
+#   data_dir      where it keeps its state
+#   port          its listen port
+#   version       a pinned component version
+#   config        raw config content that replaces the generated file
+#
+# components:
+#   prometheus:
+#     install_dir: /opt/prometheus
+#     config_dir: /etc/prometheus
+#     data_dir: /var/lib/prometheus
+#     port: 9090
+#   grafana:
+#     install_dir: /opt/grafana
+#     data_dir: /var/lib/grafana
+#     port: 3000

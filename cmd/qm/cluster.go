@@ -120,15 +120,28 @@ func deployObservability(t *Topology, password string) error {
 	}
 
 	opts := installOptions{targets: targets}
+	// Apply per-component overrides from the topology, so a deploy can move a
+	// monitoring component's install/data dirs or ship its own config. This is
+	// the tiup-style "components" section: one place per component, applied at
+	// install time, no rendered-file editing.
+	if ov, ok := t.Components["prometheus"]; ok {
+		opts = applyOverride(opts, ov)
+	}
 	if obs.Prometheus {
 		if err := installComponentByID(cfg, "prometheus", opts); err != nil {
 			return err
 		}
 	}
+	if ov, ok := t.Components["grafana"]; ok {
+		opts = applyOverride(opts, ov)
+	}
 	if obs.Grafana {
 		if err := installComponentByID(cfg, "grafana", opts); err != nil {
 			return err
 		}
+	}
+	if ov, ok := t.Components["node_exporter"]; ok {
+		opts = applyOverride(opts, ov)
 	}
 	if obs.NodeExporter {
 		if err := installComponentByID(cfg, "node_exporter", opts); err != nil {
@@ -136,6 +149,32 @@ func deployObservability(t *Topology, password string) error {
 		}
 	}
 	return nil
+}
+
+// applyOverride copies a topology component override onto an installOptions.
+// It returns a fresh options value rather than mutating in place so repeated
+// calls for different components cannot leak one component's settings into
+// another.
+func applyOverride(opts installOptions, ov *ComponentOverride) installOptions {
+	if ov.InstallDir != "" {
+		opts.installDir = ov.InstallDir
+	}
+	if ov.ConfigDir != "" {
+		opts.configDir = ov.ConfigDir
+	}
+	if ov.DataDir != "" {
+		opts.dataDir = ov.DataDir
+	}
+	if ov.Port != 0 {
+		opts.port = ov.Port
+	}
+	if ov.Version != "" {
+		opts.version = ov.Version
+	}
+	if ov.Config != "" {
+		opts.config = []byte(ov.Config)
+	}
+	return opts
 }
 
 // prometheusConfig renders the scrape config for the given targets.

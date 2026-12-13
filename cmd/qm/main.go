@@ -62,7 +62,7 @@ func usage() {
 
 Usage:
   qm component <install|uninstall|list> [flags]   manage one component on a host
-  qm cluster <deploy|start|stop|status|destroy>    manage a multi-node topology
+  qm cluster <template|deploy|start|stop|status|destroy>  manage a multi-node topology
   qm self-update                                   update qm itself
   qm version                                       print version
 
@@ -83,12 +83,26 @@ func runComponent(args []string) error {
 	version := fs.String("version", "", "component version (default latest)")
 	asset := fs.String("asset", "", "release asset name override")
 	insecure := fs.Bool("insecure", false, "skip host key verification")
+	installDir := fs.String("install-dir", "", "override the component's install directory")
+	configDir := fs.String("config-dir", "", "override the component's config directory")
+	dataDir := fs.String("data-dir", "", "override the component's data directory")
+	listenPort := fs.Int("listen-port", 0, "override the component's listen port")
+	configFile := fs.String("config", "", "path to a config file to install instead of the generated one")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	rest := fs.Args()
 	if len(rest) < 1 {
 		return fmt.Errorf("component: need a subcommand (install|uninstall|list)")
+	}
+
+	var customConfig []byte
+	if *configFile != "" {
+		b, err := os.ReadFile(*configFile)
+		if err != nil {
+			return fmt.Errorf("component: read -config: %w", err)
+		}
+		customConfig = b
 	}
 
 	cfg := ConnConfig{
@@ -105,9 +119,14 @@ func runComponent(args []string) error {
 			return fmt.Errorf("component install: need a component name")
 		}
 		return installComponentByID(cfg, rest[1], installOptions{
-			targets: rest[2:],
-			version: *version,
-			asset:   *asset,
+			targets:    rest[2:],
+			version:    *version,
+			asset:      *asset,
+			installDir: *installDir,
+			configDir:  *configDir,
+			dataDir:    *dataDir,
+			config:     customConfig,
+			port:       *listenPort,
 		})
 	case "uninstall":
 		if *host == "" {
@@ -157,6 +176,9 @@ func runCluster(args []string) error {
 	}
 
 	switch rest[0] {
+	case "template":
+		fmt.Print(defaultTopologyTemplate())
+		return nil
 	case "deploy":
 		if *asset != "" {
 			src.Asset = *asset
