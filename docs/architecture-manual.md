@@ -1,4 +1,4 @@
-# QuickMedia 架构手册
+﻿# QuickMedia 架构手册
 
 本文档面向架构师与核心开发者，系统阐述 QuickMedia 的分层设计、池化媒体数据面、插件扩展机制、多实例横向扩展架构、安全治理及与周边基础设施（QuickRelay / QuickMeet）的协同关系。
 
@@ -433,6 +433,40 @@ flowchart LR
 ---
 
 ## 6. 录像、转码、国标 SIP、拉流代理与安全可观测架构
+
+```mermaid
+flowchart LR
+    subgraph Kernel["kernel（零外部依赖）"]
+        PU["Path.BroadcastUnit<br/>唯一广播点"]
+    end
+
+    PU -->|Retain/Release| Fan["订阅者扇出<br/>HTTP-FLV / HLS / WebRTC …"]
+    PU -->|"KeyTap 旁路<br/>只关键帧·严格非阻塞"| Tap["KeyTap<br/>chan *Unit"]
+
+    Fan --> Tap
+    Tap -->|"每个 tap 一份<br/>NewUnit 独立副本"| Snaps["抽帧 / 事件检测<br/>/api/v1/snap"]
+
+    PU -->|"独立 SubscriptionImpl<br/>完整元素流"| SC["SceneCutter"]
+    SC -->|"PTS 间隔阈值 + 段长上限"| Rot["ffmpeg -c copy<br/>分段 MP4"]
+
+    subgraph Agent["管理面（admin 门控）"]
+        API["/api/v1/scenecut<br/>启停 · 查询"]
+        MET["/metrics<br/>scenecut_*"]
+    end
+
+    SC --> API
+    SC --> MET
+
+    style PU fill:#ff9966
+    style Tap fill:#99cc99
+    style SC fill:#99cc99
+    style API fill:#66b3ff
+```
+
+- **关键帧旁路 KeyTap**（`kernel/path/path.go`）：广播路径的唯一广播点 `BroadcastUnit` 在关键帧分支上向每个已注册 `KeyTap` 镜像**独立副本**（`stream.NewUnit` 深拷贝，规避共享指针的引用计数错乱），投递采用**严格非阻塞** `select`——tap 忙即丢弃该 tap 的关键帧，绝不阻塞或拖慢直播扇出。这是"只要关键帧"类应用（实时 JPEG 抽帧、事件检测、AI 取帧）的统一挂载点，且不改动任何协议适配器的转发路径。
+- **智能场景切分**（`container/recorder/scenecut.go`）：以**独立订阅**消费完整元素流（非 KeyTap，因需完整 GOP），以**关键帧 PTS 间隔阈值**（媒体时间而非墙钟，流暂停/卡顿时不误判）判定场景边界，叠加最大段长硬上限（静态相机也产出可回看文件）；将 kernel 的 AVCC 元素流经 `container.AnnexB` / `h265.ToAnnexB` 转 Annex-B 后喂外部 `ffmpeg -c copy`，**零重编码**分段写 MP4，慢 ffmpeg 只延迟本片段、绝不拖慢直播。
+- **Agent 运维面**（`cmd/quickmedia/scenecut.go`）：`SceneCutManager` 以长期生命周期 context（不随 HTTP 请求消失）管理每个路径的切分会话，提供幂等启停、按 path 隔离的输出目录（路径穿越已消毒），通过既有 metrics provider 机制注入 `quickmedia_scenecut_*` 指标，并以 admin 门控端点 `/api/v1/scenecut` 暴露启停与查询——AI（或人工）媒体运维员可全代码驱动，无需触碰任何协议适配器。
+
 
 - **实时流级音频转码工具**（`container/transcode/stream.go`）：`LiveAACToOpus` 通过外部 FFmpeg 常驻子进程将 ADTS AAC 转为 48 kHz Opus/Ogg；它是可复用的转码管道，当前未自动接入 WebRTC 协商链路，WebRTC 对不匹配的音频编码按无共同 Profile 拒绝。
 - **广电与自适应扩展**（`adapters/rist`、`adapters/dash`、`container/ertmp.go`）：提供 RIST Simple Profile 相关的 RFC 4585 NACK 与重传缓冲组件、DASH 动态 MPD 与 H.264/AAC CMAF 分片、HTTP-fMP4、HTTP-TS/WS-TS (`/ts/`)，以及 Enhanced-RTMP 的 H.265/AV1/VP9 FourCC 工具。各能力的完整接线程度见 2.6 节矩阵。

@@ -137,6 +137,9 @@ QuickMedia 的配置有两种方式：命令行 flag（优先级高）和 JSON �
 |------|------|------|
 | `-security-file` | （空） | 安全策略持久化 JSON |
 | `-config` | （空） | JSON 配置文件 |
+| `-scenecut` | （空） | 逗号分隔路径，对其做场景切分（空禁用） |
+| `-scenecut-threshold` | `4s` | 关键帧 PTS 间隔超过该值判定为场景切换 |
+| `-scenecut-max` | `5m` | 单段最长时长硬上限（静态画面也强制切段） |
 
 ### 2.2 JSON 配置文件
 
@@ -650,6 +653,49 @@ curl -X POST http://127.0.0.1:18080/api/v1/paths/camera01/record/stop
 ffmpeg -i http://127.0.0.1:18080/vod/camera01/20261212-103000.mp4 -f null -
 ```
 
+### 7.8 智能抽帧与场景切分
+
+**问题**：把长直播变成"机器可理解的结构化流"——关键帧旁路供 AI 抽帧/事件检测，场景切分把连续画面拆成有意义片段，全程零重编码、绝不阻塞直播延迟。
+
+```mermaid
+flowchart TB
+    subgraph Kernel["kernel/stream 广播路径"]
+        Broadcast[Path.BroadcastUnit]
+        Fan[订阅者扇出]
+    end
+
+    Broadcast --> Fan
+    Broadcast -->|KeyTap 旁路<br/>严格非阻塞·独立副本| Tap[KeyTap 关键帧镜像]
+    Tap --> Snap[抽帧/事件检测<br/>/api/v1/snap]
+
+    Broadcast -->|独立订阅| Sub[stream.SubscriptionImpl]
+    Sub -->|完整码流| Cutter[SceneCutter]
+    Cutter -->|PTS 间隔阈值判定| Rotate{场景边界?}
+    Rotate -->|否| Seg[写当前片段]
+    Rotate -->|是| Rot2[ffmpeg -c copy 收尾旧段<br/>开启新段 scene-NNNN.mp4]
+
+    style Broadcast fill:#ff9966
+    style Tap fill:#99cc99
+    style Cutter fill:#99cc99
+```
+
+```bash
+# 启动即对 live/a、live/b 做场景切分
+./quickmedia -recdir /data/recordings \
+  -scenecut live/a,live/b \
+  -scenecut-threshold 4s -scenecut-max 5m
+
+# 运行中启停（Agent 运维面）
+curl -X POST "http://127.0.0.1:18080/api/v1/scenecut/live/a?action=start&threshold=4s&max=5m"
+curl -X POST "http://127.0.0.1:18080/api/v1/scenecut/live/a?action=stop"
+
+# 查看运行中的切分任务与指标
+curl http://127.0.0.1:18080/api/v1/scenecut
+curl -s http://127.0.0.1:18080/metrics | grep scenecut
+```
+
+片段写于 `<recdir>/scenes/<path>/scene-NNNN.mp4`（每个 path 独立子目录，命名互不冲突）。
+
 ---
 
 ## 8. 安全策略
@@ -702,6 +748,11 @@ curl -X DELETE http://127.0.0.1:8080/api/v1/pullproxy/paths/external/cam01
 # 录像控制
 curl -X POST http://127.0.0.1:8080/api/v1/paths/cam01/record/start -d '{}'
 curl -X POST http://127.0.0.1:8080/api/v1/paths/cam01/record/stop -d '{}'
+
+# 场景切分（Agent 运维面，admin 门控）
+curl http://127.0.0.1:8080/api/v1/scenecut
+curl -X POST "http://127.0.0.1:8080/api/v1/scenecut/live/a?action=start&threshold=4s&max=5m"
+curl -X POST "http://127.0.0.1:8080/api/v1/scenecut/live/a?action=stop"
 ```
 
 ---
