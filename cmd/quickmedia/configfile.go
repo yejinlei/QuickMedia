@@ -24,6 +24,9 @@ type FileConfig struct {
 	SecurityFile  string `json:"security_file,omitempty"`
 	STUNServer    string `json:"stun_server,omitempty"`
 	LowLatencyHLS *bool  `json:"ll_hls,omitempty"`
+	// FMP4HLS switches HLS to fragmented MP4 (CMAF 2.0) segments, which is what
+	// H.265/HEVC video over HLS needs. It must be mutually exclusive with ll_hls.
+	FMP4HLS *bool `json:"fmp4_hls,omitempty"`
 	// RecMaxBytes bounds the recordings directory by usage (e.g. "8GiB"; empty
 	// disables). RecMaxFiles bounds it by file count. HLSMaxBytes bounds the HLS
 	// segment directory. QuotaInterval is how often the pruning scanner runs.
@@ -77,6 +80,9 @@ func applyConfigFile(path string, c *Config) error {
 	}
 	if fc.LowLatencyHLS != nil {
 		c.LowLatencyHLS = *fc.LowLatencyHLS
+	}
+	if fc.FMP4HLS != nil {
+		c.FMP4HLS = *fc.FMP4HLS
 	}
 	if fc.RecMaxBytes != "" {
 		n, err := recorder.ParseSize(fc.RecMaxBytes)

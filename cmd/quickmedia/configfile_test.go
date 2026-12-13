@@ -51,6 +51,21 @@ func TestApplyConfigFile(t *testing.T) {
 	}
 }
 
+func TestApplyConfigFileFMP4(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "quickmedia.json")
+	if err := os.WriteFile(fp, []byte(`{"fmp4_hls": true}`), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	c := &Config{}
+	if err := applyConfigFile(fp, c); err != nil {
+		t.Fatalf("applyConfigFile: %v", err)
+	}
+	if !c.FMP4HLS {
+		t.Fatalf("fmp4_hls not applied: %+v", c)
+	}
+}
+
 func TestApplyConfigFileRejectsBadSize(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "quickmedia.json")

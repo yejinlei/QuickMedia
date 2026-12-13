@@ -348,6 +348,31 @@
       </div>
 
       <div class="scale">
+        <h2>一键部署（tiup 式两段）</h2>
+        <p class="lede">QuickMedia 提供与 TiDB tiup 相同的两段式一键安装：先装本机管理工具 <code>qm</code>（用 curl 一行即可），再由 <code>qm</code> 通过 SSH 把组件与集群部署到远端。组件和集群都走同一个注册表，<strong>可观测组件（prometheus / grafana / node_exporter）与媒体服务是平级一等公民</strong>，可独立安装。</p>
+
+        <div class="scale-cols">
+          <div class="scale-card">
+            <h3>第 1 段：本机安装 qm（curl 一行）</h3>
+            <pre><code>curl -fsSL \
+  https://raw.githubusercontent.com/yejinlei/quickmedia/main/install.sh \
+  | bash</code></pre>
+            <p>安装到 <code>~/.local/bin</code>（macOS/Linux）或 <code>%USERPROFILE%\bin</code>（Windows Git Bash）。<code>qm self-update</code> 自更新，<code>qm version</code> 查看版本。</p>
+          </div>
+          <div class="scale-card">
+            <h3>第 2 段：SSH 部署组件与集群</h3>
+            <pre><code># 单机装一个组件（媒体服务或可观测组件皆可）
+qm component install quickmedia -host 10.0.0.11
+
+# 多节点集群：按拓扑文件部署全部节点 + 可观测栈
+qm cluster deploy -f deploy/topology.example.yaml
+qm cluster status -f deploy/topology.example.yaml</code></pre>
+            <p>节点靠 <code>-cluster-peers</code> 无中心互连（无 PD/TiKV 等价物），逐节点 scp 二进制 + systemd 托管 + 下发配置，比 tiup 更轻。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="scale">
         <h2>横向扩展与级联（类似 SRS 的级联，但实现不同）</h2>
         <p class="lede">QuickMedia 支持多实例横向扩展与跨节点级联回源。与 SRS 的显式 origin/edge 角色 + SRT 级联不同，它是<strong>无中心的 Peer Mesh + 按需级联</strong>：目录即节点间 HTTP 心跳，无需 Redis/ZK/etcd。</p>
 

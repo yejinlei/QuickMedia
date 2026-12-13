@@ -1,0 +1,218 @@
+// Copyright 2026 QuickMedia contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"runtime"
+	"strings"
+)
+
+// Source describes where a component's binary comes from. Two kinds are
+// supported: GitHub releases (the default for most components) and direct
+// download URLs (used by Grafana, whose release channel is not GitHub).
+type Source struct {
+	// Kind is "github" or "url".
+	Kind string
+	// Repo is owner/repo for GitHub sources.
+	Repo string
+	// Version is the release tag to fetch; empty means the latest release.
+	Version string
+	// Asset is the release asset name, or a prefix ending in "*" for a glob
+	// match against the platform assets.
+	Asset string
+	// URL is the direct download URL for kind "url".
+	URL string
+	// Token is an optional GitHub token, used for private releases or when the
+	// unauthenticated rate limit is exhausted.
+	Token string
+}
+
+// releaseAsset is one entry of a GitHub release's asset list. Only the fields
+// the downloader needs are decoded.
+type releaseAsset struct {
+	Name string `json:"name"`
+	URL  string `json:"browser_download_url"`
+}
+
+// releaseInfo is the subset of the GitHub release payload used here.
+type releaseInfo struct {
+	TagName string         `json:"tag_name"`
+	Assets  []releaseAsset `json:"assets"`
+}
+
+// Assets expands the Asset pattern into platform-specific candidate names. A
+// literal "*" is replaced by the GOOS/GOARCH pair; otherwise the name is used
+// as-is. This lets a spec say "prometheus-*" and match
+// "prometheus-2.45.0.linux-amd64.tar.gz" in one place.
+func (s Source) Assets() []string {
+	if s.Asset == "" {
+		return nil
+	}
+	if strings.Contains(s.Asset, "*") {
+		return []string{strings.ReplaceAll(s.Asset, "*", fmt.Sprintf("%s-%s", runtime.GOOS, runtime.GOARCH))}
+	}
+	return []string{s.Asset}
+}
+
+// fetchSource downloads the source's artifact and returns its path. A caller
+// that does not care where the file lands passes "" and gets a temp file; the
+// caller is responsible for removing it. The download is streamed to a temp
+// file and renamed, so an interrupted fetch never leaves a truncated binary
+// behind at the destination.
+func fetchSource(src Source, outFile string) (string, error) {
+	if outFile == "" {
+		f, err := os.CreateTemp("", "qm-*.dl")
+		if err != nil {
+			return "", err
+		}
+		name := f.Name()
+		_ = f.Close()
+		_ = os.Remove(name)
+		outFile = name
+	}
+
+	if src.Kind == "url" {
+		fmt.Printf("downloading %s\n", src.URL)
+		if err := writeStream(src.URL, "", outFile); err != nil {
+			return "", err
+		}
+		fmt.Printf("saved %s\n", outFile)
+		return outFile, nil
+	}
+
+	assets, tag, err := resolveRelease(src.Repo, src.Version, src.Token)
+	if err != nil {
+		return "", err
+	}
+	asset, err := pickAsset(assets, src.Assets(), src.Version)
+	if err != nil {
+		return "", err
+	}
+
+	fmt.Printf("downloading %s (%s)\n", asset.Name, tag)
+	if err := downloadToFile(asset.URL, outFile, src.Token); err != nil {
+		return "", err
+	}
+	fmt.Printf("saved %s\n", outFile)
+	return outFile, nil
+}
+
+// resolveRelease fetches the release payload for version (or /releases/latest).
+func resolveRelease(repo, version, token string) ([]releaseAsset, string, error) {
+	if repo == "" {
+		repo = "yejinlei/quickmedia"
+	}
+
+	url := fmt.Sprintf("https://api.github.com/repos/%s/releases", repo)
+	if version != "" {
+		url = fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/%s", repo, version)
+	}
+
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("github release: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, "", fmt.Errorf("github release: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var info releaseInfo
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return nil, "", fmt.Errorf("github release: decode: %w", err)
+	}
+	return info.Assets, info.TagName, nil
+}
+
+// pickAsset selects the asset for the current platform. want is an ordered
+// list of candidate names, first match wins. A trailing "*" in a candidate
+// switches that candidate to prefix matching, which is what lets a component
+// spec say "prometheus-*" and match either .tar.gz or .linux-amd64.tar.gz.
+func pickAsset(assets []releaseAsset, want []string, version string) (releaseAsset, error) {
+	for _, name := range want {
+		if name == "" {
+			continue
+		}
+		if strings.HasSuffix(name, "*") {
+			prefix := strings.TrimSuffix(name, "*")
+			for _, a := range assets {
+				if strings.HasPrefix(a.Name, prefix) {
+					return a, nil
+				}
+			}
+			continue
+		}
+		for _, a := range assets {
+			if a.Name == name {
+				return a, nil
+			}
+		}
+	}
+
+	names := make([]string, 0, len(assets))
+	for _, a := range assets {
+		names = append(names, a.Name)
+	}
+	return releaseAsset{}, fmt.Errorf("no matching asset for %s/%s in release; available: %s", runtime.GOOS, runtime.GOARCH, strings.Join(names, ", "))
+}
+
+// downloadToFile streams url into outPath via a temp file, then renames it.
+func downloadToFile(url, outPath, token string) error {
+	tmp := outPath + ".qm.tmp"
+	if err := writeStream(url, token, tmp); err != nil {
+		return err
+	}
+	return os.Rename(tmp, outPath)
+}
+
+// writeStream fetches url and writes the body to dest.
+func writeStream(url, token, dest string) error {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("download: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("download: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	f, err := os.Create(dest)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	n, err := io.Copy(f, resp.Body)
+	if err != nil {
+		return fmt.Errorf("download: write: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("download: empty response")
+	}
+	return nil
+}

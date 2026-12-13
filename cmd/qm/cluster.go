@@ -1,0 +1,136 @@
+// Copyright 2026 QuickMedia contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// deployCluster installs quickmedia on every node in a topology, then deploys
+// the optional observability stack. It mirrors tiup cluster deploy: parse the
+// topology, push the binary and config per node, wire the peers, and leave the
+// nodes managed by systemd. The cluster has no external dependency, so there
+// is no coordinator to bootstrap first — peers are linked directly through
+// -cluster-peers.
+func deployCluster(t *Topology, src Source) error {
+	bin, err := fetchSource(src, "")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(bin)
+
+	data, err := os.ReadFile(bin)
+	if err != nil {
+		return fmt.Errorf("read binary: %w", err)
+	}
+
+	for _, raw := range t.Installs {
+		n := t.node(raw)
+		cfg := ConnConfig{Host: n.Host, Port: n.Port, User: n.User, KeyFile: n.SSHKey}
+
+		fmt.Printf("deploying %s (%s)\n", n.Host, n.NodeID)
+		if err := deployNode(cfg, data, n); err != nil {
+			return fmt.Errorf("deploy %s: %w", n.Host, err)
+		}
+	}
+
+	if t.Observability != nil && (t.Observability.Prometheus || t.Observability.Grafana || t.Observability.NodeExporter) {
+		fmt.Println("deploying observability stack")
+		if err := deployObservability(t); err != nil {
+			return fmt.Errorf("observability: %w", err)
+		}
+	}
+	return nil
+}
+
+// deployNode pushes the binary, config and unit to one node and starts it.
+func deployNode(cfg ConnConfig, data []byte, n Node) error {
+	s, err := dial(cfg)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+
+	if _, err := s.Run(fmt.Sprintf("mkdir -p %s %s", quote(n.InstallDir), quote(n.ConfigDir))); err != nil {
+		return fmt.Errorf("mkdir: %w", err)
+	}
+	if err := s.Upload(filepath.Join(n.InstallDir, "quickmedia"), data); err != nil {
+		return fmt.Errorf("upload binary: %w", err)
+	}
+	if _, err := s.Run(fmt.Sprintf("chmod +x %s", quote(filepath.Join(n.InstallDir, "quickmedia")))); err != nil {
+		return fmt.Errorf("chmod: %w", err)
+	}
+
+	cfgJSON, err := configForNode(n)
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	if err := s.Upload(filepath.Join(n.ConfigDir, "config.json"), cfgJSON); err != nil {
+		return fmt.Errorf("upload config: %w", err)
+	}
+
+	unit := systemdUnit(filepath.Join(n.InstallDir, "quickmedia"), filepath.Join(n.ConfigDir, "config.json"))
+	if err := s.Upload("/etc/systemd/system/quickmedia.service", unit); err != nil {
+		return fmt.Errorf("upload unit: %w", err)
+	}
+	if _, err := s.Run("systemctl daemon-reload"); err != nil {
+		return fmt.Errorf("daemon-reload: %w", err)
+	}
+	if _, err := s.Run("systemctl enable --now quickmedia"); err != nil {
+		return fmt.Errorf("enable: %w", err)
+	}
+	return nil
+}
+
+// deployObservability installs the optional monitoring components through the
+// component registry, so the install path is identical to "qm component
+// install". Every monitoring component lands on the first node's host; a more
+// nuanced split is out of scope for the first cut. Prometheus scrapes every
+// node's HTTP address, so its scrape config is the one place that needs the
+// whole topology.
+func deployObservability(t *Topology) error {
+	obs := t.Observability
+	n := t.node(t.Installs[0])
+	cfg := ConnConfig{Host: n.Host, Port: n.Port, User: n.User, KeyFile: n.SSHKey}
+
+	var targets []string
+	for _, raw := range t.Installs {
+		nn := t.node(raw)
+		addr := nn.HTTPAddr
+		if addr == "" {
+			addr = ":8080"
+		}
+		targets = append(targets, addr)
+	}
+
+	opts := installOptions{targets: targets}
+	if obs.Prometheus {
+		if err := installComponentByID(cfg, "prometheus", opts); err != nil {
+			return err
+		}
+	}
+	if obs.Grafana {
+		if err := installComponentByID(cfg, "grafana", opts); err != nil {
+			return err
+		}
+	}
+	if obs.NodeExporter {
+		if err := installComponentByID(cfg, "node_exporter", opts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// prometheusConfig renders the scrape config for the given targets.
+func prometheusConfig(targets []string) []byte {
+	var b []byte
+	b = append(b, []byte("global:\n  scrape_interval: 5s\n\nscrape_configs:\n  - job_name: quickmedia\n    static_configs:\n      - targets:\n")...)
+	for _, t := range targets {
+		b = append(b, []byte("          - "+t+"\n")...)
+	}
+	return b
+}

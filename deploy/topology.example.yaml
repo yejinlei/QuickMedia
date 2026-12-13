@@ -1,0 +1,46 @@
+# Example QuickMedia cluster topology for `qm cluster deploy -f topology.yaml`.
+#
+# This mirrors the spirit of a tiup topology file but is deliberately smaller:
+# QuickMedia has no external dependency (no PD/TiKV equivalent), so nodes link
+# to each other through -cluster-peers instead of through a coordinator. Each
+# node runs its own quickmedia instance managed by systemd.
+#
+# SSH keys are used for authentication. The user and key can be set at the
+# top level and overridden per node. Defaults are applied by qm:
+#   install_dir  /opt/quickmedia
+#   config_dir   /etc/quickmedia
+#   port         22
+#
+# Observability is optional. Each enabled component is installed on the first
+# node via the same registry as `qm component install`, and Prometheus scrapes
+# every node's http_addr.
+
+version: v0.1.0
+user: root
+ssh_key: ~/.ssh/id_ed25519
+
+installs:
+  - host: 10.0.0.11
+    node_id: node-a
+    http_addr: ":8080"
+    rtsp_addr: ":8554"
+    rtmp_addr: ":1935"
+    srt_addr: ":9000"
+    cluster_peers:
+      - "10.0.0.12:8080"
+    low_latency: true
+  - host: 10.0.0.12
+    node_id: node-b
+    http_addr: ":8080"
+    rtsp_addr: ":8554"
+    rtmp_addr: ":1935"
+    srt_addr: ":9000"
+    cluster_peers:
+      - "10.0.0.11:8080"
+    fmp4: true
+
+observability:
+  prometheus: true
+  grafana: true
+  node_exporter: true
+  data_dir: /var/lib/quickmedia/observability
