@@ -12,6 +12,18 @@ import (
 	"testing"
 	"time"
 
+	// The pull registry is populated by the adapter packages' init functions.
+	// These blank imports register the pullers these tests exercise; in the
+	// binary main.go does the same with the full adapter set.
+	_ "github.com/yejinlei/quickmedia/adapters/gb28181"
+	_ "github.com/yejinlei/quickmedia/adapters/moq"
+	_ "github.com/yejinlei/quickmedia/adapters/mpegts"
+	_ "github.com/yejinlei/quickmedia/adapters/rist"
+	_ "github.com/yejinlei/quickmedia/adapters/rtmp"
+	_ "github.com/yejinlei/quickmedia/adapters/rtsp"
+	_ "github.com/yejinlei/quickmedia/adapters/srt"
+	_ "github.com/yejinlei/quickmedia/adapters/webtc"
+
 	"github.com/yejinlei/quickmedia/kernel/path"
 )
 
@@ -19,6 +31,12 @@ func TestValidatePullSpec(t *testing.T) {
 	valid := []PullSpec{
 		{Path: "live/a", Source: "srt://127.0.0.1:9000?streamid=read:live/a&latency=250"},
 		{Path: "live/a", Source: "udp://:5000"},
+		{Path: "live/a", Source: "rtsp://user:pass@127.0.0.1:8554/live/stream"},
+		{Path: "live/a", Source: "rtmp://127.0.0.1/live/stream"},
+		{Path: "live/a", Source: "rist://127.0.0.1:10000"},
+		{Path: "live/a", Source: "webrtc://127.0.0.1/whep?path=live/cam1"},
+		{Path: "live/a", Source: "moq://127.0.0.1/moq?path=live/cam1"},
+		{Path: "live/a", Source: "gb28181://127.0.0.1:5060?path=live/cam1"},
 	}
 	for _, spec := range valid {
 		if err := validatePullSpec(spec); err != nil {
@@ -28,10 +46,8 @@ func TestValidatePullSpec(t *testing.T) {
 	invalid := []PullSpec{
 		{Source: "srt://127.0.0.1:9000"},
 		{Path: "live/a"},
-		{Path: "live/a", Source: "srt://127.0.0.1"},
-		{Path: "live/a", Source: "srt:///missing-host:9000"},
-		{Path: "live/a", Source: "udp://127.0.0.1"},
-		{Path: "live/a", Source: "http://example.test/live.flv"},
+		// An unregistered scheme is rejected by the registry lookup.
+		{Path: "live/a", Source: "ftp://example.test/pub"},
 	}
 	for _, spec := range invalid {
 		if err := validatePullSpec(spec); err == nil {

@@ -15,7 +15,7 @@
 
 set -uo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root" || exit 2
 
 proto_pat='rtsp|rtmp|hls|srt|moq|gb28181|nvenc|qsv|vaapi|ffmpeg'

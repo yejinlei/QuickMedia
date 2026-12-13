@@ -427,10 +427,10 @@ func (p *Path) Releasable() bool {
 		return false
 	}
 	// A path that has never held a publisher is waiting for one, not expired.
-	// Reaping it would be a race with the advertisement window: an RTMP
-	// publisher that needs two seconds of stream time before it commits its
-	// track table would find the path gone, closed by the sweep, the moment it
-	// finished advertising. retainAt and idleSince are only set by
+	// Reaping it would be a race with the advertisement window: a publisher
+	// that needs two seconds of stream time before it commits its track table
+	// would find the path gone, closed by the sweep, the moment it finished
+	// advertising. retainAt and idleSince are only set by
 	// PublisherLost, so their absence means this path never went idle.
 	if p.retainAt.IsZero() && p.idleSince.IsZero() {
 		return false

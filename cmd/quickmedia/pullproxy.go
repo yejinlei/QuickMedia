@@ -8,24 +8,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/yejinlei/quickmedia/adapters/mpegts"
-	"github.com/yejinlei/quickmedia/adapters/srt"
 	"github.com/yejinlei/quickmedia/kernel/path"
+	"github.com/yejinlei/quickmedia/kernel/pull"
 )
 
 // PullSpec defines one persistent remote ingest source managed by PullProxyManager.
 type PullSpec struct {
 	Path      string `json:"path"`
 	Source    string `json:"source"`   // e.g. "srt://host:9000?streamid=read:live/a" or "udp://:5000"
-	StreamID  string `json:"streamid"` // optional SRT streamid
+	StreamID  string `json:"streamid"` // optional SRT streamid (legacy, prefer ?streamid=)
 	Status    string `json:"status,omitempty"`
 	LastError string `json:"last_error,omitempty"`
 }
@@ -35,8 +32,8 @@ type activePull struct {
 	cancel context.CancelFunc
 }
 
-// PullProxyManager manages dynamic, auto-reconnecting pull tasks (SRT Caller /
-// UDP MPEG-TS) controlled via /api/v1/pulls.
+// PullProxyManager manages dynamic, auto-reconnecting pull tasks resolved through
+// the protocol-independent kernel/pull registry, controlled via /api/v1/pulls.
 type PullProxyManager struct {
 	mgr    *path.Manager
 	ctx    context.Context
@@ -75,7 +72,7 @@ func (pm *PullProxyManager) List() []PullSpec {
 	out := make([]PullSpec, 0, len(pm.pulls))
 	for _, ap := range pm.pulls {
 		spec := ap.spec
-		// Never echo credentials embedded in an SRT URL.
+		// Never echo credentials embedded in a source URL.
 		if u, err := url.Parse(spec.Source); err == nil {
 			q := u.Query()
 			q.Del("passphrase")
@@ -87,30 +84,29 @@ func (pm *PullProxyManager) List() []PullSpec {
 	return out
 }
 
+// schemeOf returns the URL scheme of a source, lowercased.
+func schemeOf(source string) string {
+	u, err := url.Parse(source)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Scheme)
+}
+
 func validatePullSpec(spec PullSpec) error {
 	switch {
 	case spec.Path == "":
 		return errors.New("path is required")
 	case spec.Source == "":
 		return errors.New("source is required")
-	case strings.HasPrefix(spec.Source, "srt://"):
-		u, err := url.Parse(spec.Source)
-		if err != nil || u.Host == "" {
-			return fmt.Errorf("invalid SRT source %q", spec.Source)
+	}
+	scheme := schemeOf(spec.Source)
+	if !pull.Supported(scheme) {
+		supported := strings.Join(pull.Schemes(), ", ")
+		if supported == "" {
+			supported = "(none registered)"
 		}
-		if _, _, err := net.SplitHostPort(u.Host); err != nil {
-			return fmt.Errorf("SRT source requires host:port: %w", err)
-		}
-	case strings.HasPrefix(spec.Source, "udp://"):
-		u, err := url.Parse(spec.Source)
-		if err != nil || u.Host == "" {
-			return fmt.Errorf("invalid UDP source %q", spec.Source)
-		}
-		if _, _, err := net.SplitHostPort(u.Host); err != nil {
-			return fmt.Errorf("UDP source requires host:port: %w", err)
-		}
-	default:
-		return fmt.Errorf("unsupported source scheme (want srt:// or udp://)")
+		return fmt.Errorf("unsupported source scheme %q (supported: %s)", scheme, supported)
 	}
 	return nil
 }
@@ -165,44 +161,15 @@ func (pm *PullProxyManager) runLoop(ctx context.Context, spec PullSpec) {
 		if ctx.Err() != nil {
 			return
 		}
-		var err error
-		switch {
-		case strings.HasPrefix(spec.Source, "srt://"):
-			u, _ := url.Parse(spec.Source)
-			addr := u.Host
-			streamID := spec.StreamID
-			if q := u.Query(); q.Get("streamid") != "" {
-				streamID = q.Get("streamid")
-			}
-			if streamID == "" {
-				streamID = "read:" + spec.Path
-			}
-			latency := 120 * time.Millisecond
-			if raw := u.Query().Get("latency"); raw != "" {
-				if ms, convErr := strconv.Atoi(raw); convErr == nil && ms > 0 {
-					latency = time.Duration(ms) * time.Millisecond
-				}
-			}
-			pm.setState(spec.Path, "connecting", "")
-			err = srt.DialPullWithCallback(ctx, pm.mgr, addr, streamID, spec.Path, latency, func() {
-				pm.setState(spec.Path, "running", "")
-			})
-		case strings.HasPrefix(spec.Source, "udp://"):
-			u, _ := url.Parse(spec.Source)
-			addr := u.Host
-			pm.setState(spec.Path, "connecting", "")
-			var rec *mpegts.UDPReceiver
-			rec, err = mpegts.StartUDPReceiver(ctx, pm.mgr, addr, spec.Path)
-			if err == nil {
-				pm.setState(spec.Path, "running", "")
-				<-ctx.Done()
-				_ = rec.Close()
-				return
-			}
-		default:
+		p, ok := pull.Lookup(schemeOf(spec.Source))
+		if !ok {
 			pm.setState(spec.Path, "failed", "unsupported source scheme")
 			return
 		}
+		pm.setState(spec.Path, "connecting", "")
+		err := p.Pull(ctx, pm.mgr, spec.Source, spec.Path, func() {
+			pm.setState(spec.Path, "running", "")
+		})
 		if ctx.Err() != nil {
 			return
 		}

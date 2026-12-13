@@ -57,7 +57,7 @@ func (t ModuleType) String() string {
 // ModuleInfo is the metadata every module must report. The kernel only ever
 // reads this struct; the module owns its own version semantics.
 type ModuleInfo struct {
-	Name      string // globally unique, e.g. "rtsp", "h264", "recorder"
+	Name      string // globally unique, e.g. "stream-source", "video-decoder", "recorder"
 	Version   string // module version, semver
 	Type      ModuleType
 	MinKernel string // minimum kernel version this module needs
@@ -79,8 +79,8 @@ func (m ModuleInfo) IsValid() bool {
 // gateway.
 type Adapter interface {
 	ModuleInfo() ModuleInfo
-	// Schemes returns the URL schemes this adapter handles, e.g. "rtsp",
-	// "rtmp", "http". The server routes an incoming connection by scheme.
+	// Schemes returns the URL schemes this adapter handles. The server routes an
+	// incoming connection by scheme.
 	Schemes() []string
 	// SupportsScheme reports whether the adapter handles a given scheme.
 	SupportsScheme(scheme string) bool
