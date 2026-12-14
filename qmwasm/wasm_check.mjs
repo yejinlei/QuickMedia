@@ -54,7 +54,13 @@ function buildCrossPacketTS() {
   //   [6]    0x80 PTS_DTS_flags=10 | optional_extension_flag=1
   //   [7-11] PTS field, marker nibble 0x2
   //   [12]   PES_header_data_length = 0, payload at [13]
-  const pts = [0x21, 0x00, 0x01, 0x01, 0x01];
+  // PTS encodes 900000 ticks (10s at 90 kHz) in the standard 33-bit field:
+  //   byte0 = 0x21 (marker 0010, pts[32..30]=0, trailing 1)
+  //   byte1 = pts[29..22]   = 0x00
+  //   byte2 = 0x37 (1 | pts[21..15] = 0x1B)
+  //   byte3 = pts[14..7]    = 0x77
+  //   byte4 = 0x41 (1 | pts[6..0]  = 0x20)
+  const pts = [0x21, 0x00, 0x37, 0x77, 0x41];
   const pes = new Uint8Array(13 + payload.length);
   pes[0] = 0x00; pes[1] = 0x00; pes[2] = 0x01; pes[3] = 0xe0;
   const pesLen = pes.length - 6;
@@ -107,6 +113,21 @@ for (let i = 0; i < payload.length; i++) {
 }
 console.log('PASS: cross-packet PES reassembled byte-exact');
 console.log('version:', qm.version());
+
+// P2 render requirement: parseTS must surface PTS/DTS/streamId so the WebCodecs
+// track can present frames on the right clock. The standard-layout PES above
+// carries a PTS of 900000 ticks; assert the wasm extracts it.
+const p0 = pesArr[0];
+if (p0.streamId !== 0xe0) {
+  throw new Error('streamId ' + p0.streamId + ' != 0xE0');
+}
+if (!p0.hasPts) {
+  throw new Error('expected hasPts=true for the standard-layout PES');
+}
+if (p0.pts !== 900000) {
+  throw new Error('pts ' + p0.pts + ' != 900000');
+}
+console.log('PASS: parseTS extracts PTS/DTS/streamId (pts=' + p0.pts + ' streamId=0x' + p0.streamId.toString(16) + ')');
 
 const pr = qm.probe(all);
 console.log('probe:', JSON.stringify({ packets: pr.packets, pes: pr.pes, pids: pr.pids }));

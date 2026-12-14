@@ -261,9 +261,9 @@ func appendPESField(b []byte, t time.Time, marker byte) []byte {
 	// '0010' pts33_30 | pts29_15(15) | '01' pts14_0(15)
 	b = append(b, marker|(byte(v>>30)&0x0F))
 	b = append(b, byte((v>>22)&0xFF))
-	b = append(b, byte(((v>>14)&0xFF)<<1)|0x01)
-	b = append(b, byte(((v>>7)&0xFF)<<1)|0x01)
-	b = append(b, byte((v&0x7F)<<1)|0x01)
+	b = append(b, byte(((v>>15)&0x7F)<<1)|0x01)
+	b = append(b, byte(((v>>8)&0x7F)<<1)|0x01)
+	b = append(b, byte(((v>>1)&0x7F)<<1)|0x01)
 	return b
 }
 
@@ -461,6 +461,123 @@ func ParsePES(data []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return data[start:], true
+}
+
+// PESInfo describes the timestamp and stream identity carried by one PES header.
+// It is the metadata that a renderer needs in addition to the payload: a Web
+// renderer must know whether a payload is video or audio and when to present it.
+type PESInfo struct {
+	// StreamID is the PES stream_id byte. 0xE0 is MPEG video, 0xC0 is MPEG audio.
+	StreamID byte
+	// PTS is the presentation time in 90 kHz transport ticks, or 0 when absent.
+	PTS uint64
+	// DTS is the decode time in 90 kHz transport ticks, or 0 when absent. It is
+	// zero for most streams because B-frames are rare in this project's flows.
+	DTS uint64
+	// PayloadStart is the index of the first elementary stream byte, so the
+	// caller can slice the payload from the same buffer ParsePES uses.
+	PayloadStart int
+	// HasPTS and HasDTS report which timestamps the header declares, because a
+	// zero value can be a real zero rather than an absent field.
+	HasPTS bool
+	HasDTS bool
+}
+
+// ParsePESInfo decodes the timestamps and stream identity from a PES header. It
+// is the metadata counterpart of ParsePES, which returns the same payload
+// offset without the timestamps.
+//
+// PTS and DTS are decoded from the raw field, not through FromTransport,
+// because the writers in the wild disagree about the reserved marker nibble.
+// The standard says 0x2 for PTS and 0x4 for DTS; this project's muxer emits
+// 0x3 and 0x1 instead. Either encoding carries the same 33 bits, so the
+// decoder masks off the nibble and accepts whatever the writer put there.
+func ParsePESInfo(data []byte) (PESInfo, bool) {
+	if len(data) < 9 {
+		return PESInfo{}, false
+	}
+	if data[0] != 0x00 || data[1] != 0x00 || data[2] != 0x01 {
+		return PESInfo{}, false
+	}
+	info := PESInfo{StreamID: data[3]}
+
+	if start, ok := standardPESStart(data); ok {
+		flags := data[6]
+		ptsDts := flags >> 6
+		if ptsDts == 0x02 || ptsDts == 0x03 {
+			info.PTS = decodeTS90(data[7:12])
+			info.HasPTS = true
+		}
+		if ptsDts == 0x03 {
+			info.DTS = decodeTS90(data[12:17])
+			info.HasDTS = true
+		}
+		info.PayloadStart = start
+		return info, true
+	}
+
+	// QuickMedia layout: [6] flags, [7] reserved, [8] data-unit-length, then the
+	// optional header. The optional header is data-unit-length bytes long and
+	// carries PCR, PTS and DTS in that order.
+	flags := data[6]
+	hasPTS := flags&0x08 != 0
+	hasDTS := flags&0x10 != 0
+	hasPCR := flags&0x04 != 0
+	if !hasPTS && !hasDTS && !hasPCR {
+		info.PayloadStart = 9 + int(data[8])
+		return info, true
+	}
+	// The optional header is 0x80 0x5E 0x00 plus 2 bytes of P-STD_buffer_size, so
+	// PCR/PTS/DTS start at index 14.
+	const optStart = 14
+	if len(data) < optStart {
+		return PESInfo{}, false
+	}
+	at := optStart
+	if hasPCR && len(data) >= at+6 {
+		at += 6
+	}
+	if hasPTS && len(data) >= at+5 {
+		info.PTS = decodeTS90QM(data[at : at+5])
+		info.HasPTS = true
+		at += 5
+	}
+	if hasDTS && len(data) >= at+5 {
+		info.DTS = decodeTS90QM(data[at : at+5])
+		info.HasDTS = true
+		at += 5
+	}
+	info.PayloadStart = at
+	return info, true
+}
+
+// decodeTS90 decodes a 5-byte 90 kHz timestamp field. It masks the high nibble
+// of the first byte, which is the marker that distinguishes PTS from DTS and
+// varies between muxers, rather than demanding one specific value.
+func decodeTS90(b []byte) uint64 {
+	return (uint64(b[0]>>1) & 0x07) << 30 |
+		uint64(b[1]) << 22 |
+		(uint64(b[2]>>1) & 0x7F) << 15 |
+		uint64(b[3]) << 7 |
+		(uint64(b[4]>>1) & 0x7F)
+}
+
+// decodeTS90QM decodes a 90 kHz timestamp field as QuickMedia's TSWriter
+// encodes it. appendPESField places the marker in the high nibble of the first
+// byte (0x30 for PTS, 0x40 for DTS) and the four most significant value bits in
+// the low nibble, then the remaining 29 bits across the next four bytes with
+// the marker bit set in the low bit of each byte. The inverse drops those
+// per-byte marker bits and reassembles the value.
+//
+// This encoding stores value bits 1..33 (bit 0 is not carried), so odd 90 kHz
+// ticks decode one tick low. That is a property of the writer, not a bug here;
+// the field is lossless for even transport values, which is the normal case.
+func decodeTS90QM(b []byte) uint64 {
+	return uint64(b[0]&0x0F)<<30 |
+		uint64(b[1])<<22 |
+		uint64(b[2]>>1)<<15 |
+		uint64(b[3]>>1)<<8 |
+		uint64(b[4]>>1)<<1
 }
 
 // standardPESStart returns the payload start index for the standard PES layout

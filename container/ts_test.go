@@ -315,3 +315,104 @@ func TestCRC32MPEG(t *testing.T) {
 		t.Fatal("tampered section still verifies")
 	}
 }
+
+// TestParsePESInfoStandardPTS decodes the timestamps from a standard ISO/IEC
+// 13818-1 PES header (marker nibble 0x2 / 0x4), the layout FFmpeg emits.
+func TestParsePESInfoStandardPTS(t *testing.T) {
+	// PTS=900000 (10s at 90 kHz), DTS=450000 (5s), encoded with the standard
+	// encodeTS90 bit layout used by the mpegts muxer in this repository.
+	pes := []byte{
+		0x00, 0x00, 0x01, 0xE0,
+		0x00, 0x00,
+		0xC0,                   // flags: 11 = PTS + DTS present
+		0x21, 0x00, 0x37, 0x77, 0x41, // PTS (0x2 marker) = 900000
+		0x41, 0x00, 0x1B, 0xBB, 0xA1, // DTS (0x4 marker) = 450000
+		0x00,                   // header_data_length = 0
+		0x41, 0x42, 0x43, 0x44, 0x45, // "ABCDE"
+	}
+	info, ok := ParsePESInfo(pes)
+	if !ok {
+		t.Fatal("ParsePESInfo rejected standard PES")
+	}
+	if info.StreamID != 0xE0 {
+		t.Errorf("streamId = %#x, want 0xE0", info.StreamID)
+	}
+	if !info.HasPTS || info.PTS != 900000 {
+		t.Errorf("PTS = %d (has=%v), want 900000", info.PTS, info.HasPTS)
+	}
+	if !info.HasDTS || info.DTS != 450000 {
+		t.Errorf("DTS = %d (has=%v), want 450000", info.DTS, info.HasDTS)
+	}
+	if info.PayloadStart != 18 {
+		t.Errorf("payloadStart = %d, want 18", info.PayloadStart)
+	}
+	if string(pes[info.PayloadStart:]) != "ABCDE" {
+		t.Errorf("payload = %q", pes[info.PayloadStart:])
+	}
+}
+
+// TestParsePESInfoQuickMediaLayout decodes the timestamps from QuickMedia's own
+// TSWriter PES layout, which carries PTS/DTS inside the optional header after
+// the data-unit-length byte. This is the mux/demux round-trip: the writer's
+// field encoding puts the marker in the high nibble of the first byte, so the
+// decoder has to know about that layout rather than assume the ISO one.
+func TestParsePESInfoQuickMediaLayout(t *testing.T) {
+	w := NewTSWriter(TSConfig{StreamPID: 0x0100, StreamType: TSStreamTypeH264})
+	pts := t0.Add(10 * time.Second)
+	dts := t0.Add(5 * time.Second)
+	payload := []byte{0xAA, 0xBB, 0xCC, 0xDD}
+	pkts := w.Pack(videoUnit(payload, true, dts, pts))
+
+	var raw []byte
+	for _, p := range pkts {
+		if h := ParseTSHeader(p); h.PID == 0x0100 {
+			raw = append(raw, TSPayload(p)...)
+		}
+	}
+	info, ok := ParsePESInfo(raw)
+	if !ok {
+		t.Fatal("ParsePESInfo rejected QuickMedia PES")
+	}
+	if info.StreamID != 0xE0 {
+		t.Errorf("streamId = %#x, want 0xE0", info.StreamID)
+	}
+	if !info.HasPTS || !info.HasDTS {
+		t.Fatalf("expected PTS+DTS, got hasPts=%v hasDts=%v", info.HasPTS, info.HasDTS)
+	}
+	wantPTS := ToTransport(pts)
+	wantDTS := ToTransport(dts)
+	if info.PTS != uint64(wantPTS) {
+		t.Errorf("pts = %d, want %d", info.PTS, wantPTS)
+	}
+	if info.DTS != uint64(wantDTS) {
+		t.Errorf("dts = %d, want %d", info.DTS, wantDTS)
+	}
+	if got := raw[info.PayloadStart:]; !bytes.Equal(got, payload) {
+		t.Errorf("payload = %x, want %x", got, payload)
+	}
+}
+
+// TestParsePESInfoNoTimestamps covers a PES that declares neither PTS nor DTS,
+// which happens for streams whose encoder never set them.
+func TestParsePESInfoNoTimestamps(t *testing.T) {
+	pes := []byte{
+		0x00, 0x00, 0x01, 0xC0,
+		0x00, 0x00,
+		0x00,             // flags: no PTS/DTS
+		0x00,             // header_data_length = 0
+		0x41, 0x42, 0x43, // "ABC"
+	}
+	info, ok := ParsePESInfo(pes)
+	if !ok {
+		t.Fatal("ParsePESInfo rejected no-timestamp PES")
+	}
+	if info.StreamID != 0xC0 {
+		t.Errorf("streamId = %#x, want 0xC0", info.StreamID)
+	}
+	if info.HasPTS || info.HasDTS {
+		t.Errorf("unexpected timestamps: hasPts=%v hasDts=%v", info.HasPTS, info.HasDTS)
+	}
+	if string(pes[info.PayloadStart:]) != "ABC" {
+		t.Errorf("payload = %q", pes[info.PayloadStart:])
+	}
+}

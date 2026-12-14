@@ -14,6 +14,16 @@ type PES struct {
 	// Data is the elementary stream payload, stripped of the PES header. It is
 	// nil when the accumulated packet group did not begin with a PES start code.
 	Data []byte
+	// StreamID is the PES stream_id byte (0xE0 video, 0xC0 audio), used to
+	// route a payload to a video or audio decoder in the browser.
+	StreamID byte
+	// PTS and DTS are the presentation/decode times in 90 kHz ticks. Both are 0
+	// when the header does not declare them, which is common for audio.
+	PTS uint64
+	DTS uint64
+	// HasPTS and HasDTS report which timestamps the header declared.
+	HasPTS bool
+	HasDTS bool
 
 	// raw accumulates the transport packet payloads, PES header included, and
 	// is only set while a PES packet is being assembled. It is never returned.
@@ -88,7 +98,17 @@ func finishPES(cur **PES, out *[]PES) {
 	if p == nil || len(p.raw) == 0 {
 		return
 	}
-	if payload, ok := container.ParsePES(p.raw); ok {
-		*out = append(*out, PES{PID: p.PID, Data: payload})
+	if info, ok := container.ParsePESInfo(p.raw); ok {
+		if info.PayloadStart <= len(p.raw) {
+			*out = append(*out, PES{
+				PID:      p.PID,
+				Data:     p.raw[info.PayloadStart:],
+				StreamID: info.StreamID,
+				PTS:      info.PTS,
+				DTS:      info.DTS,
+				HasPTS:   info.HasPTS,
+				HasDTS:   info.HasDTS,
+			})
+		}
 	}
 }

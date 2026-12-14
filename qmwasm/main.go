@@ -102,6 +102,11 @@ func parseTS(data []byte) js.Value {
 	for _, item := range pesList {
 		obj := js.Global().Get("Object").New()
 		obj.Set("pid", int(item.PID))
+		obj.Set("streamId", int(item.StreamID))
+		obj.Set("pts", float64(item.PTS))
+		obj.Set("dts", float64(item.DTS))
+		obj.Set("hasPts", item.HasPTS)
+		obj.Set("hasDts", item.HasDTS)
 		obj.Set("data", jsBytesOut(item.Data))
 		out.Call("push", obj)
 	}
