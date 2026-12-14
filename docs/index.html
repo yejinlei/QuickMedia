@@ -534,6 +534,16 @@ go build -o quickmedia ./cmd/quickmedia
         <h1 style="font-size:24px;color:#fff;margin-bottom:6px">🎬 全协议播放实验室</h1>
         <p style="font-size:13px;color:var(--muted);margin-bottom:18px">同一条流，逐一验证浏览器可播放的全部封装与协议；每一路独立建链、独立重试，互不影响。</p>
 
+        <div class="qm-nb" style="margin:0 0 16px;padding:12px 16px;border:1px solid rgba(56,189,248,0.35);border-radius:10px;background:rgba(56,189,248,0.08)">
+          <strong style="color:var(--accent)">💡 本站是 GitHub Pages 静态文档站点，本身<u>没有</u>运行 QuickMedia 后端。</strong>
+          <div style="font-size:13px;line-height:1.75;color:var(--text);margin-top:4px">
+            下面的播放器需要连接一个<strong>正在运行的 QuickMedia 服务</strong>才能出画面。请任选其一：<br />
+            · <strong>本机演示</strong>：本机启动 <code>quickmedia.exe</code>，再用 <code>ffmpeg</code> 推一路流（如 <code>rtsp://127.0.0.1:8554/live/cam1</code>），Host 留空即可（默认 <code>127.0.0.1:8080</code>）；<br />
+            · <strong>公网演示</strong>：在下方 <code>Host</code> 填入一个真实运行 QuickMedia 的<strong>公网地址</strong>（含端口），并确保已推流。<br />
+            <span style="color:var(--muted)">⚠️ 在 HTTPS 页面上不要填局域网 IP（如 <code>192.168.x.x</code>）——浏览器会拦截私网访问；<code>127.0.0.1</code> 不受限。</span>
+          </div>
+        </div>
+
         <div class="qm-toolbar">
           <div class="qm-field span-host">
             <label for="demoHost">服务 Host</label>
@@ -789,7 +799,7 @@ go build -o quickmedia ./cmd/quickmedia
         } else {
           const hint = document.getElementById('demoSummary');
           if (hint && hint.textContent.indexOf('服务可达') !== 0) {
-            hint.textContent = '当前站点不是 QuickMedia 服务：已回退到 127.0.0.1:8080，请在 Host 填写实际媒体服务地址（本机演示可留空直接播放）。';
+            hint.textContent = '📡 未连上 QuickMedia 服务：本站为静态文档，已回退到 127.0.0.1:8080。请先在本机启动 quickmedia 并推一路流，或在 Host 填一个运行中的公网地址。';
           }
         }
         return qmSameOrigin;
@@ -1120,7 +1130,7 @@ go build -o quickmedia ./cmd/quickmedia
         document.getElementById('demoSummary').textContent = `服务可达 · ${paths.length} 条路径 · ${new Date().toLocaleTimeString()}`;
       } catch (err) {
         document.getElementById('demoSummary').textContent = qmSameOrigin === false
-          ? '当前站点不是 QuickMedia 服务：请在 Host 填写媒体服务地址（本机演示可留空，默认 127.0.0.1:8080）'
+          ? '📡 未连上 QuickMedia 服务：请在 Host 填一个运行中的公网地址，或本机启动 quickmedia 并推流（默认 127.0.0.1:8080）'
           : '路径 API 不可用：' + demoFriendlyError(err);
       }
     }
