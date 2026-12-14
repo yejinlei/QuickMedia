@@ -423,7 +423,24 @@ func TSPayload(pkt []byte) []byte {
 //
 // PES data is variable-length and a full PES packet may arrive across several
 // transport packets, so this returns whatever follows the header rather than
-// validating the length field, which the muxer sets to zero.
+// ParsePES extracts the elementary stream payload from a PES packet.
+//
+// The PES header length field is the tricky part because two incompatible
+// layouts exist in the wild:
+//
+//   - Standard ISO/IEC 13818-1 (what FFmpeg, GStreamer and other mainstream
+//     muxers emit): a 7-byte fixed header, then the optional PTS/DTS fields and
+//     finally the header_data_length byte. The exact position of that byte
+//     depends on PTS_DTS_flags: 00 -> [7], 10 -> [12], 11 -> [17].
+//
+//   - QuickMedia's own TSWriter layout: a reserved byte at [7] (always 0x00),
+//     then the header_data_length at [8], regardless of PTS presence.
+//
+// qmwasm must parse arbitrary upstream TS, so this function accepts both: it
+// first tries the standard layout, then falls back to the QuickMedia layout.
+// The two are unambiguous because the standard header_data_length is at most
+// a few dozen bytes while a PTS/DTS field is 5 bytes each, so a wrong guess
+// almost always lands outside the buffer.
 func ParsePES(data []byte) ([]byte, bool) {
 	if len(data) < 9 {
 		return nil, false
@@ -431,19 +448,79 @@ func ParsePES(data []byte) ([]byte, bool) {
 	if data[0] != 0x00 || data[1] != 0x00 || data[2] != 0x01 {
 		return nil, false
 	}
-	// PES header layout:
-	// [0-2] start code 00 00 01
-	// [3] stream_id
-	// [4-5] PES length
-	// [6] flags
-	// [7] reserved byte
-	// [8] data_unit_length (optional header size, 0 if no optional header)
-	// [9+dataLen:] payload
 
+	// Standard ISO/IEC 13818-1 layout.
+	if start, ok := standardPESStart(data); ok {
+		return data[start:], true
+	}
+
+	// QuickMedia TSWriter layout: reserved byte at [7], dataLen at [8].
 	dataLen := int(data[8])
 	start := 9 + dataLen
 	if start > len(data) {
 		return nil, false
 	}
 	return data[start:], true
+}
+
+// standardPESStart returns the payload start index for the standard PES layout
+// and whether it is plausible.
+//
+// ISO/IEC 13818-1 PES header layout (fixed part is 7 bytes, [0-6]):
+//
+//	[0-2]  packet_start_code_prefix 0x000001
+//	[3]    stream_id
+//	[4-5]  PES_packet_length
+//	[6]    '10' PTS_DTS_flags(2) ESCR ES_rate DSM trick CRC ext(4)
+//
+// Then, depending on PTS_DTS_flags:
+//
+//	00: [7]   PES_header_data_length, payload at 8 + hdr
+//	10: [7-11] PTS, [12] PES_header_data_length, payload at 13 + hdr
+//	11: [7-11] PTS, [12-16] DTS, [17] PES_header_data_length, payload at 18 + hdr
+//
+// A standard PTS field begins with a nibble that is 0x2 for PTS and 0x4 for
+// DTS, which QuickMedia's reserved byte (always 0x00) never produces. This is
+// what keeps the two layouts from being confused.
+func standardPESStart(data []byte) (int, bool) {
+	if len(data) < 8 {
+		return 0, false
+	}
+	flags := data[6]
+	ptsDts := flags >> 6
+	var headerLen int
+	var start int
+	switch ptsDts {
+	case 0x00:
+		// No PTS/DTS: header_data_length is at [7]; payload at 8 + hdr.
+		headerLen = int(data[7])
+		start = 8
+	case 0x02:
+		// PTS only: PTS at [7-11], header_data_length at [12].
+		if len(data) < 13 || data[7]>>4 != 0x2 {
+			return 0, false
+		}
+		headerLen = int(data[12])
+		start = 13
+	case 0x03:
+		// PTS+DTS: PTS at [7-11], DTS at [12-16], header_data_length at [17].
+		if len(data) < 18 || data[7]>>4 != 0x2 || data[12]>>4 != 0x4 {
+			return 0, false
+		}
+		headerLen = int(data[17])
+		start = 18
+	default:
+		// 01 is reserved/forbidden.
+		return 0, false
+	}
+	// Header data length is bounded by the PES spec (max ~256, realistically
+	// small). A wildly large value means the guess is wrong.
+	if headerLen > 64 {
+		return 0, false
+	}
+	start += headerLen
+	if start > len(data) {
+		return 0, false
+	}
+	return start, true
 }

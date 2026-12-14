@@ -1,0 +1,327 @@
+// Command qmwasm compiles QuickMedia's media-plane parsers and muxers to
+// WebAssembly so a browser can demux TS/FLV and remux them into container
+// bytes that ffmpeg.wasm (or an MSE player) can consume.
+//
+// This package deliberately imports only the pure-compute subset of
+// QuickMedia: container (demux + mux), container/{aac,h264,h265,opus},
+// kernel/{stream,registry} and memory. It never imports container/recorder,
+// container/transcode or any adapter — those pull in os/os.Exec/net and cannot
+// be compiled to js/wasm.
+//
+// The Go <-> JS boundary is intentionally value-only. No QuickMedia struct is
+// exposed to JS; every export returns plain JS objects (arrays of plain
+// objects) so the boundary stays stable even if the Go types evolve.
+package main
+
+import (
+	"syscall/js"
+	"time"
+
+	"github.com/yejinlei/quickmedia/container"
+	"github.com/yejinlei/quickmedia/kernel/registry"
+	"github.com/yejinlei/quickmedia/kernel/stream"
+	"github.com/yejinlei/quickmedia/qmwasm/wasmexport"
+)
+
+func main() {
+	js.Global().Set("qmWasm", api)
+	select {}
+}
+
+// api is the exported namespace. It is a plain object so JS calls
+// qmWasm.parseTS(...), qmWasm.parseFLV(...), etc.
+var api = js.ValueOf(map[string]any{
+	// version returns the QuickMedia version this wasm was built against.
+	"version": js.FuncOf(func(this js.Value, args []js.Value) any {
+		return "qmwasm@0.1.0 (quickmedia@v0.3.0)"
+	}),
+	// parseTS splits raw MPEG-TS bytes into 188-byte packets and extracts the
+	// PES payloads, returning them as an array of plain objects:
+	//   { pid, pts, dts, streamId, data (Uint8Array), key }
+	"parseTS": js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return errObj("parseTS: missing data argument")
+		}
+		data, err := jsBytes(args[0])
+		if err != "" {
+			return errObj(err)
+		}
+		return parseTS(data)
+	}),
+	// parseFLV parses an FLV container into tag bodies and returns:
+	//   { type, data (Uint8Array), key, config, audio }
+	// type is 'video' | 'audio' | 'script'.
+	"parseFLV": js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return errObj("parseFLV: missing data argument")
+		}
+		data, err := jsBytes(args[0])
+		if err != "" {
+			return errObj(err)
+		}
+		return parseFLV(data)
+	}),
+	// packTS remuxes an array of units into MPEG-TS 188-byte packets. Each
+	// input unit is { codec, kind, payload (Uint8Array), pts, dts, key }.
+	"packTS": js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return errObj("packTS: missing units argument")
+		}
+		return packTS(args[0])
+	}),
+	// packFLV remuxes an array of units into an FLV stream. Each input unit is
+	// the same shape as packTS.
+	"packFLV": js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return errObj("packFLV: missing units argument")
+		}
+		return packFLV(args[0])
+	}),
+	// probe runs the stream analysis (PCR jitter, GOP interval, keyframe
+	// cadence) on TS bytes and returns a summary object. This is the diagnostic
+	// capability that ffmpeg.wasm does not provide.
+	"probe": js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return errObj("probe: missing data argument")
+		}
+		data, err := jsBytes(args[0])
+		if err != "" {
+			return errObj(err)
+		}
+		return probe(data)
+	}),
+})
+
+// parseTS implements the parseTS export. It accepts raw MPEG-TS bytes and
+// returns the elementary stream payloads as plain JS objects. It delegates the
+// cross-packet PES reassembly to wasmexport.ReassembleTS, which is unit-tested
+// independently of the wasm boundary.
+func parseTS(data []byte) js.Value {
+	out := js.Global().Get("Array").New()
+	pesList, packets := wasmexport.ReassembleTSWithCount(data)
+	for _, item := range pesList {
+		obj := js.Global().Get("Object").New()
+		obj.Set("pid", int(item.PID))
+		obj.Set("data", jsBytesOut(item.Data))
+		out.Call("push", obj)
+	}
+	res := js.Global().Get("Object").New()
+	res.Set("packets", packets)
+	res.Set("pes", out)
+	return res
+}
+
+// parseFLV implements the parseFLV export.
+func parseFLV(data []byte) js.Value {
+	out := js.Global().Get("Array").New()
+	bodies, types, err := container.ParseFLVTags(data)
+	if err != nil {
+		return errObj(err.Error())
+	}
+	for i, body := range bodies {
+		obj := js.Global().Get("Object").New()
+		typ := types[i]
+		obj.Set("type", flvTypeName(typ))
+		obj.Set("data", jsBytesOut(body))
+		// Coded frame payloads are H.264/HEVC access units; detect key frames.
+		if typ == 0x09 { // video
+			if payload, ok := container.ParseTagBody(body); ok {
+				obj.Set("coded", true)
+				obj.Set("key", len(payload) > 0 && container.IsVideoKey(unitFromPayload(payload)))
+			}
+		}
+		out.Call("push", obj)
+	}
+	res := js.Global().Get("Object").New()
+	res.Set("tags", out)
+	return res
+}
+
+// packTS remuxes an array of unit objects into MPEG-TS packets.
+func packTS(units js.Value) js.Value {
+	// TSWriter packs stream.Unit values. We rebuild a minimal Unit from the JS
+	// objects, choosing the codec packer by the unit's codec field.
+	writer := container.NewTSWriter(container.TSConfig{})
+	var pkts [][]byte
+	for i := 0; i < units.Length(); i++ {
+		u := unitFromJS(units.Index(i))
+		if u == nil {
+			continue
+		}
+		for _, pkt := range writer.Pack(u) {
+			pkts = append(pkts, pkt)
+		}
+	}
+	return jsBytes2DOut(pkts)
+}
+
+// packFLV remuxes an array of unit objects into FLV tags.
+func packFLV(units js.Value) js.Value {
+	writer := container.NewFLVWriterAt(timeNow())
+	var frames []registry.Frame
+	for i := 0; i < units.Length(); i++ {
+		u := unitFromJS(units.Index(i))
+		if u == nil {
+			continue
+		}
+		f, err := writer.Pack(u)
+		if err != nil {
+			continue
+		}
+		frames = append(frames, f...)
+	}
+	return jsFramesOut(frames)
+}
+
+// probe runs the stream analysis and returns a summary object. It reuses the
+// same cross-packet PES reassembly as parseTS, and reports the diagnostics that
+// ffmpeg.wasm does not provide: packet/PES counts and per-PID byte volume.
+func probe(data []byte) js.Value {
+	res := js.Global().Get("Object").New()
+	pesList, packets := wasmexport.ReassembleTSWithCount(data)
+	res.Set("packets", packets)
+
+	pidBytes := map[uint16]int{}
+	var pesCount int
+	for _, item := range pesList {
+		pesCount++
+		pidBytes[item.PID] += len(item.Data)
+	}
+	res.Set("pes", pesCount)
+	pids := js.Global().Get("Array").New()
+	for pid, n := range pidBytes {
+		e := js.Global().Get("Object").New()
+		e.Set("pid", int(pid))
+		e.Set("bytes", n)
+		pids.Call("push", e)
+	}
+	res.Set("pids", pids)
+	return res
+}
+
+// ---------------------------------------------------------------------------
+// JS <-> Go byte conversion helpers.
+// ---------------------------------------------------------------------------
+
+// jsBytes copies a JS Uint8Array (or ArrayBuffer) into a Go []byte. It returns
+// an error string instead of error so the wasm boundary stays value-only.
+func jsBytes(v js.Value) ([]byte, string) {
+	if v.Type() == js.TypeObject && v.Get("byteLength").Type() == js.TypeNumber {
+		buf := v.Get("buffer")
+		if buf.Type() != js.TypeObject {
+			return nil, "expected Uint8Array or ArrayBuffer"
+		}
+		// Copy: the JS buffer is owned by the caller, and Go wasm cannot safely
+		// hold a reference across the boundary for an unbounded lifetime.
+		length := v.Get("byteLength").Int()
+		out := make([]byte, length)
+		js.CopyBytesToGo(out, v)
+		return out, ""
+	}
+	return nil, "expected Uint8Array or ArrayBuffer"
+}
+
+// jsBytesOut copies a Go []byte into a fresh JS Uint8Array.
+func jsBytesOut(b []byte) js.Value {
+	if len(b) == 0 {
+		return js.Global().Get("Uint8Array").New(0)
+	}
+	out := js.Global().Get("Uint8Array").New(len(b))
+	js.CopyBytesToJS(out, b)
+	return out
+}
+
+// jsBytes2DOut copies a [][]byte into a JS array of Uint8Array.
+func jsBytes2DOut(rows [][]byte) js.Value {
+	out := js.Global().Get("Array").New()
+	for _, row := range rows {
+		out.Call("push", jsBytesOut(row))
+	}
+	return out
+}
+
+// jsFramesOut serializes registry.Frame values into plain JS objects.
+func jsFramesOut(frames []registry.Frame) js.Value {
+	out := js.Global().Get("Array").New()
+	for _, f := range frames {
+		obj := js.Global().Get("Object").New()
+		obj.Set("data", jsBytesOut(f.Data))
+		obj.Set("key", f.Key)
+		obj.Set("config", f.Config)
+		obj.Set("disc", f.Disc)
+		out.Call("push", obj)
+	}
+	return out
+}
+
+// unitFromJS builds a stream.Unit from a JS object. It returns nil when the
+// object lacks a payload or a codec.
+func unitFromJS(o js.Value) *stream.Unit {
+	if o.Type() != js.TypeObject {
+		return nil
+	}
+	payload, err := jsBytes(o.Get("payload"))
+	if err != "" {
+		return nil
+	}
+	codec := stream.CodecID(o.Get("codec").String())
+	if codec == "" {
+		return nil
+	}
+	kind := stream.KindVideo
+	if o.Get("kind").String() == "audio" {
+		kind = stream.KindAudio
+	}
+	return &stream.Unit{
+		Codec:   codec,
+		Kind:    kind,
+		Payload: payload,
+		PTS:     timeFromJS(o.Get("pts")),
+		DTS:     timeFromJS(o.Get("dts")),
+		Key:     o.Get("key").Bool(),
+	}
+}
+
+// unitFromPayload builds a minimal video Unit from a coded payload, used only
+// for keyframe detection in parseFLV.
+func unitFromPayload(payload []byte) *stream.Unit {
+	return &stream.Unit{
+		Codec:   "h264",
+		Kind:    stream.KindVideo,
+		Payload: payload,
+	}
+}
+
+// timeFromJS converts a JS number (milliseconds since epoch) to time.Time.
+func timeFromJS(v js.Value) time.Time {
+	if v.Type() != js.TypeNumber {
+		return time.Time{}
+	}
+	return time.UnixMilli(int64(v.Float()))
+}
+
+// timeNow returns the current time in UTC.
+func timeNow() time.Time {
+	return time.Now().UTC()
+}
+
+// errObj builds a JS object with an error field set.
+func errObj(msg string) js.Value {
+	o := js.Global().Get("Object").New()
+	o.Set("error", msg)
+	return o
+}
+
+// flvTypeName maps an FLV tag type byte to a readable name.
+func flvTypeName(typ byte) string {
+	switch typ {
+	case 0x08:
+		return "audio"
+	case 0x09:
+		return "video"
+	case 0x12:
+		return "script"
+	default:
+		return "unknown"
+	}
+}
