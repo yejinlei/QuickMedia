@@ -5,6 +5,7 @@ CLAUDE.md
 
 # Trae scratch & agent caches
 .scratch-tscheck/
+.scratch-p2/
 .trae-aicc/
 
 # editor scratch

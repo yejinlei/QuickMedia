@@ -35,6 +35,9 @@
       'https://unpkg.com/dashjs@4.7.4/dist/dash.all.min.js',
       function () { return !!window.dashjs; });
   </script>
+  <!-- qmwasm bundle (Go demuxer for the P2 render lab) is local and base64-
+       embedded so it works from file:// and static hosts without CORS. -->
+  <script src="./qmwasm_bundle.js"></script>
   <style>
     :root {
       --bg: #070b14; --bg2: #0f172a; --card: rgba(30, 41, 59, 0.72);
@@ -243,6 +246,8 @@
     .p-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
     .p-status { flex: 1; min-width: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .p-card.error .p-status { color: #fca5a5; white-space: normal; }
+    .p-status.error { color: #fca5a5; white-space: normal; }
+    .qm-codec.warn { color: #fbbf24; border-color: rgba(251,191,36,.4); }
     .p-btn { background: rgba(56,189,248,.1); color: var(--accent); border: 1px solid rgba(56,189,248,.28); border-radius: 6px; padding: 4px 10px; font-size: 11.5px; cursor: pointer; flex: none; }
     .p-btn:hover { background: rgba(56,189,248,.2); }
     .p-url { margin-top: 7px; font: 10.5px/1.45 ui-monospace, Consolas, monospace; color: #64748b; word-break: break-all; max-height: 31px; overflow: hidden; }
@@ -578,6 +583,48 @@ go build -o quickmedia ./cmd/quickmedia
         <div class="qm-codecs" id="demoCodecs"><span class="qm-codec">等待读取轨道编码…</span></div>
 
         <div class="protocol-grid" id="protocolGrid"></div>
+
+        <!-- P2: WebCodecs render lab. Two independent render paths for one
+             container: mpegts.js (MSE) for the TS track, and WebCodecs for the
+             demuxed elementary stream (qmwasm). The dual sources are the server
+             stream (fetch) and a local file. -->
+        <h2 style="font-size:17px;color:var(--accent);margin:20px 0 8px">🧪 P2 渲染实验室（qmwasm 解复用 + WebCodecs）</h2>
+        <div class="feat" style="padding:14px;margin-bottom:18px">
+          <div class="qm-toolbar" style="position:static;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">
+            <div class="qm-field span-host">
+              <label for="p2Source">流源</label>
+              <select id="p2Source" onchange="p2OnSourceChange()">
+                <option value="server">服务流（fetch 拉流）</option>
+                <option value="file">本地文件（file input）</option>
+              </select>
+            </div>
+            <div class="qm-field">
+              <label for="p2File">本地文件</label>
+              <input id="p2File" type="file" accept=".ts,.flv,.m2ts" onchange="p2OnFile(this)" />
+            </div>
+            <div class="qm-field">
+              <label for="p2Frames">渲染帧上限（0 = 全部）</label>
+              <input id="p2Frames" type="number" value="300" min="0" step="50" />
+            </div>
+            <div class="qm-actions" style="align-items:flex-end">
+              <button class="btn btn-primary" style="padding:8px 16px;font-size:13px" onclick="p2Start()">▶ 开始渲染</button>
+              <button class="btn btn-secondary" style="padding:8px 14px;font-size:13px" onclick="p2Stop()">■ 停止</button>
+            </div>
+          </div>
+          <div class="qm-codecs" id="p2Info"><span class="qm-codec">未加载。选择流源后点击“开始渲染”。</span></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px">
+            <div>
+              <div class="p-head" style="margin-bottom:4px"><div class="p-title"><span class="p-dot"></span>轨道 A · mpegts.js（MSE）</div><span class="p-status" id="p2MseStatus">待机</span></div>
+              <video id="p2-mse" controls autoplay muted playsinline style="width:100%;height:220px;background:#020617;border-radius:8px;object-fit:contain"></video>
+              <div class="p-url" id="p2-mse-url"></div>
+            </div>
+            <div>
+              <div class="p-head" style="margin-bottom:4px"><div class="p-title"><span class="p-dot"></span>轨道 B · WebCodecs（解复用轨道）</div><span class="p-status" id="p2WcStatus">待机</span></div>
+              <canvas id="p2-wc" style="width:100%;height:220px;background:#020617;border-radius:8px;display:block"></canvas>
+              <div class="p-url" id="p2-wc-url"></div>
+            </div>
+          </div>
+        </div>
 
         <h2 style="font-size:17px;color:var(--accent);margin:6px 0 8px">📼 录像点播（MP4 + Range Seek）</h2>
         <div class="feat" style="padding:14px;margin-bottom:18px">
@@ -1198,6 +1245,653 @@ go build -o quickmedia ./cmd/quickmedia
       v.play().catch(() => {});
       v.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
+
+    // ---------------------------------------------------------------------
+    // P2 render lab: qmwasm demux + WebCodecs. Two tracks share one container
+    // source (server fetch or local file):
+    //   A) mpegts.js (MSE) — the whole container, the "reference" path.
+    //   B) WebCodecs — the demuxed elementary stream decoded by the browser.
+    // Track B is what the Go qmwasm demuxer feeds; track A proves the source is
+    // valid before we blame our own demux path.
+    // ---------------------------------------------------------------------
+    const p2 = {
+      source: 'server',   // 'server' | 'file'
+      fileBytes: null,    // Uint8Array when source === 'file'
+      fileUrl: null,      // object URL for the mpegts.js track
+      msePlayer: null,
+      videoDecoder: null,
+      audioDecoder: null,
+      ctx2d: null,
+      frames: 0,
+      frameCap: 300,
+      running: false,
+      demuxed: null,      // { pes:[...], packets, pids }
+      started: false,
+    };
+
+    function p2SetInfo(html) { document.getElementById('p2Info').innerHTML = html; }
+    function p2SetStatus(which, text, cls) {
+      const el = document.getElementById(which);
+      if (!el) return;
+      el.textContent = text;
+      el.className = 'p-status' + (cls ? ' ' + cls : '');
+    }
+    function p2OnSourceChange() {
+      p2.source = document.getElementById('p2Source').value;
+      const fileInput = document.getElementById('p2File');
+      fileInput.style.opacity = p2.source === 'file' ? '1' : '0.4';
+      if (p2.source === 'server') {
+        p2SetInfo('<span class="qm-codec">流源：服务流。将用 fetch 拉取 <code>/ts/{path}.ts</code> 并交给 qmwasm 解复用。</span>');
+      } else {
+        p2SetInfo('<span class="qm-codec">流源：本地文件。请选择一个 .ts / .flv 文件。</span>');
+      }
+    }
+    function p2OnFile(input) {
+      const f = input.files && input.files[0];
+      if (!f) { p2.fileBytes = null; return; }
+      p2.fileBytes = null;
+      const reader = new FileReader();
+      reader.onload = () => {
+        p2.fileBytes = new Uint8Array(reader.result);
+        p2.fileUrl = URL.createObjectURL(f);
+        p2SetInfo(`<span class="qm-codec">已载入 ${f.name}（${(p2.fileBytes.length / 1024).toFixed(1)} KB）。点击“开始渲染”。</span>`);
+      };
+      reader.onerror = () => p2SetInfo('<span class="qm-codec warn">文件读取失败：' + reader.error + '</span>');
+      reader.readAsArrayBuffer(f);
+    }
+
+    // Fetch the container bytes. Server mode reads the TS endpoint in full;
+    // local mode returns the FileReader bytes.
+    async function p2FetchSource() {
+      if (p2.source === 'file') {
+        if (!p2.fileBytes) throw new Error('请先选择本地文件');
+        return { bytes: p2.fileBytes, url: p2.fileUrl, name: 'local' };
+      }
+      const { http, p } = demoBase();
+      const q = demoQuery();
+      const pathURL = p.split('/').map(encodeURIComponent).join('/');
+      const url = demoWithQuery(`${http}/ts/${pathURL}.ts`, q);
+      p2SetStatus('p2MseStatus', 'fetch 拉流中…', '');
+      document.getElementById('p2-mse-url').textContent = url;
+      const resp = await fetch(url, { cache: 'no-store' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}：流不存在或未发布（先推流并刷新在线流）`);
+      const buf = await resp.arrayBuffer();
+      return { bytes: new Uint8Array(buf), url, name: p };
+    }
+
+    // Demux the container with qmwasm, then render the video track via
+    // WebCodecs (track B) and hand the same source to mpegts.js (track A).
+    // p2EnsureWasm loads the bundled Go wasm module once. The bundle script
+    // (docs/qmwasm_bundle.js) exposes qmwasmBundle.{wasmExec,wasm} as base64;
+    // Go's wasm_exec.js (also base64) is evaluated to define globalThis.Go,
+    // then the wasm is instantiated and qmWasm becomes callable.
+    let p2WasmReady = null;
+    async function p2EnsureWasm() {
+      if (window.qmWasm) return;
+      if (p2WasmReady) return p2WasmReady;
+      p2WasmReady = (async () => {
+        if (!window.qmwasmBundle) {
+          throw new Error('qmwasm 未打包：请用 `node qmwasm/build_bundle.mjs` 生成 docs/qmwasm_bundle.js 后刷新');
+        }
+        p2SetStatus('p2WcStatus', '加载 Go wasm 运行时…', '');
+        // Evaluate wasm_exec.js in the page scope so it can define globalThis.Go.
+        (0, eval)(new TextDecoder().decode(window.qmwasmBundle.wasmExec));
+        if (typeof Go === 'undefined') throw new Error('Go wasm 运行时初始化失败（wasm_exec.js）');
+        const go = new Go();
+        const wasm = window.qmwasmBundle.wasm; // Uint8Array
+        const mod = await WebAssembly.compile(wasm);
+        const inst = await WebAssembly.instantiate(mod, go.importObject);
+        // Go's main() blocks forever; go.run never resolves. That is fine — the
+        // exports become callable once the runtime is up.
+        go.run(inst).catch(e => console.error('go runtime error:', e));
+        await new Promise(r => setTimeout(r, 150)); // let main() register qmWasm
+        if (!window.qmWasm) throw new Error('qmWasm 未注册（Go main() 未完成初始化）');
+      })();
+      return p2WasmReady;
+    }
+
+    async function p2Start() {
+      p2Stop();
+      p2.running = true;
+      p2.frames = 0;
+      p2.frameCap = Math.max(0, parseInt(document.getElementById('p2Frames').value || '300', 10) || 0);
+      p2.started = false;
+      p2SetStatus('p2MseStatus', '待机', '');
+      p2SetStatus('p2WcStatus', '待机', '');
+      try {
+        await p2EnsureWasm();
+        const { bytes, url, name } = await p2FetchSource();
+        if (!p2.running) return;
+        p2SetInfo(`<span class="qm-codec">解复用 ${name}（${(bytes.length / 1024).toFixed(1)} KB）…</span>`);
+        const parsed = window.qmWasm.parseTS(bytes);
+        if (parsed.error) {
+          // Not TS — try FLV.
+          const flv = window.qmWasm.parseFLV(bytes);
+          if (flv.error) throw new Error('parseTS: ' + parsed.error + '；parseFLV: ' + flv.error);
+          p2.demuxed = { mode: 'flv', tags: flv.tags, packets: 0, pes: flv.tags.length };
+          p2SetInfo(`<span class="qm-codec">FLV：${flv.tags.length} 个 tag 解复用完成。</span>`);
+        } else {
+          p2.demuxed = { mode: 'ts', pes: parsed.pes, packets: parsed.packets };
+          const pidInfo = parsed.pes.length ? ` · ${parsed.pes.length} 个 PES / ${parsed.packets} 个包` : '';
+          p2SetInfo(`<span class="qm-codec">TS：解复用完成${pidInfo}。开始 WebCodecs 渲染…</span>`);
+        }
+
+        // Track A: mpegts.js (MSE) against the same source.
+        if (url) p2PlayMSE(url);
+
+        // Track B: WebCodecs demux render.
+        await p2RenderWebCodecs(bytes);
+
+        p2SetStatus('p2WcStatus', '完成', '');
+        p2.running = false;
+      } catch (err) {
+        p2.running = false;
+        const msg = String(err && err.message || err || '未知错误');
+        p2SetStatus('p2WcStatus', '失败', 'error');
+        p2SetInfo(`<span class="qm-codec warn">渲染失败：${escapeHTML(demoFriendlyError(msg))}</span>`);
+      }
+    }
+
+    function p2PlayMSE(url) {
+      if (!window.mpegts || !mpegts.getFeatureList().mseLivePlayback) {
+        p2SetStatus('p2MseStatus', 'mpegts.js 未加载', 'error');
+        return;
+      }
+      const v = document.getElementById('p2-mse');
+      v.muted = true;
+      try {
+        const player = mpegts.createPlayer(
+          { type: 'mpegts', isLive: false, url },
+          { enableWorker: false, lazyLoad: false }
+        );
+        p2.msePlayer = player;
+        player.on(mpegts.Events.ERROR, (_t, detail, info) => {
+          const reason = info && info.msg ? info.msg : detail;
+          p2SetStatus('p2MseStatus', detail + '：' + demoFriendlyError(reason), 'error');
+        });
+        player.attachMediaElement(v);
+        player.load();
+        player.play().catch(() => {});
+        v.onplaying = () => p2SetStatus('p2MseStatus', '播放中（mpegts.js / MSE）', '');
+        p2SetStatus('p2MseStatus', '连接中…', '');
+      } catch (e) {
+        p2SetStatus('p2MseStatus', '启动失败', 'error');
+      }
+    }
+
+    // p2RenderWebCodecs demuxes the bytes (TS or FLV) into elementary units and
+    // decodes the video track with the browser's VideoDecoder. It waits for a
+    // keyframe (IDR) before starting so the decoder has a decodable start point.
+    async function p2RenderWebCodecs(bytes) {
+      const canvas = document.getElementById('p2-wc');
+      p2.ctx2d = canvas.getContext('2d');
+      if (!('VideoDecoder' in window)) {
+        p2SetStatus('p2WcStatus', '浏览器不支持 VideoDecoder', 'error');
+        throw new Error('当前浏览器不支持 WebCodecs VideoDecoder');
+      }
+
+      const units = p2.collectVideoUnits();
+      if (!units.length) {
+        p2SetStatus('p2WcStatus', '未找到视频轨道', 'error');
+        throw new Error('未找到可解码的视频轨道（H.264 或 FLV 视频）');
+      }
+      p2SetStatus('p2WcStatus', '解码器配置中…', '');
+
+      const outCount = { v: 0 };
+      const decoderCallbacks = {
+        output: (frame) => {
+          if (p2.ctx2d && frame) {
+            p2.ctx2d.drawImage(frame, 0, 0, canvas.width, canvas.height);
+            frame.close();
+            outCount.v++;
+            p2.frames++;
+            if (p2.frameCap && p2.frames >= p2.frameCap) {
+              p2SetStatus('p2WcStatus', `已渲染 ${outCount.v} 帧（达到上限）`, '');
+              try { p2.videoDecoder.flush(); } catch (_) {}
+              try { p2.videoDecoder.close(); } catch (_) {}
+            }
+          } else if (frame) {
+            frame.close();
+          }
+        },
+        error: (e) => {
+          p2SetStatus('p2WcStatus', '解码错误：' + (e && e.message || e), 'error');
+          p2.running = false;
+        },
+      };
+
+      const { decoder, avcc } = await p2.makeDecoder(decoderCallbacks);
+      if (!decoder) throw new Error('VideoDecoder 配置失败');
+
+      let startFound = false;
+      let startDts = null;
+      p2.videoDecoder = decoder;
+
+      const t0 = performance.now();
+      let fed = 0;
+      let seq = 0;
+      // TS PES carry 90 kHz PTS/DTS; FLV video tags are exposed without them, so
+      // the timestamps are synthesized from the frame index (they must strictly
+      // increase for WebCodecs).
+      const useClock = p2.demuxed.mode === 'ts' && units.some(u => u.pts > 0);
+      for (const u of units) {
+        if (!p2.running) break;
+        if (p2.frameCap && p2.frames >= p2.frameCap) break;
+        if (!startFound) {
+          if (!u.key) continue;
+          startFound = true;
+          startDts = u.dts;
+        }
+        // When a description (avcC) is configured, chunks must be AVCC
+        // (length-prefixed); otherwise Annex-B. For TS we strip the start
+        // codes; for FLV the payload is already AVCC.
+        let chunkData = u.data;
+        if (avcc && !u.avcc) chunkData = p2.annexBToAvcc(u.data);
+        const ts = useClock ? Math.max(0, (u.pts - startDts) * 1000 / 90000) : seq * 40;
+        const chunk = new EncodedVideoChunk({
+          type: u.key ? 'key' : 'delta',
+          timestamp: ts,
+          duration: 40, // 25 fps fallback; real cadence comes from the clock
+          data: chunkData,
+        });
+        seq++;
+        if (decoder.state === 'closed') break;
+        decoder.decode(chunk);
+        fed++;
+      }
+      if (fed === 0) {
+        p2SetStatus('p2WcStatus', '没有可解码的关键帧', 'error');
+        throw new Error('没有可解码的关键帧（未找到 IDR）');
+      }
+      try { await decoder.flush(); } catch (_) {}
+      const ms = Math.round(performance.now() - t0);
+      if (p2.frameCap && p2.frames >= p2.frameCap) {
+        p2SetStatus('p2WcStatus', `渲染 ${outCount.v} 帧 / ${ms} ms`, '');
+      } else {
+        p2SetStatus('p2WcStatus', `渲染 ${outCount.v} 帧 / ${ms} ms（${units.length} 个单元）`, '');
+      }
+    }
+
+    function p2Stop() {
+      p2.running = false;
+      if (p2.msePlayer) { try { p2.msePlayer.destroy(); } catch (_) {} p2.msePlayer = null; }
+      if (p2.videoDecoder) { try { p2.videoDecoder.close(); } catch (_) {} p2.videoDecoder = null; }
+      if (p2.audioDecoder) { try { p2.audioDecoder.close(); } catch (_) {} p2.audioDecoder = null; }
+      const v = document.getElementById('p2-mse');
+      if (v) { try { v.pause(); } catch (_) {} v.removeAttribute('src'); v.load(); }
+      p2SetStatus('p2MseStatus', '已停止', '');
+      p2SetStatus('p2WcStatus', '已停止', '');
+    }
+
+    // splitAnnexB splits an H.264 elementary stream on 00 00 01 NAL start codes,
+    // yielding one access-unit-ish chunk per NAL. NALs within one PES are treated
+    // as one unit since PES boundaries normally align with frames.
+    p2.splitAnnexB = function (data) {
+      const starts = [];
+      for (let i = 0; i + 3 < data.length; i++) {
+        if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) starts.push(i);
+      }
+      if (!starts.length) return [data];
+      const out = [];
+      for (let i = 0; i < starts.length; i++) {
+        const end = i + 1 < starts.length ? starts[i + 1] : data.length;
+        // A NAL may be preceded by a 3-byte (00 00 01) or 4-byte (00 00 00 01)
+        // start code. Keep the start code attached so annexBToAvcc can strip
+        // whichever length it finds; consumers that inspect the NAL header must
+        // use nalsHeaderOffset() to find it.
+        out.push(data.subarray(starts[i], end));
+      }
+      return out;
+    };
+
+    // nalsHeaderOffset returns the offset of the NAL header byte within a NAL
+    // that may carry a 3- or 4-byte start code.
+    p2.nalsHeaderOffset = function (n) {
+      return (n[0] === 0 && n[1] === 0 && n[2] === 0 && n[3] === 1) ? 4 : 3;
+    };
+
+    // isKeyFrame guesses a key frame from the NAL unit types in an Annex-B
+    // unit. H.264 IDR is NAL type 5; a unit may hold several NALs (e.g. an AUD
+    // followed by the IDR slice), so we split and test each. FLV AVCC units are
+    // converted to Annex-B first by the caller when needed.
+    p2.isKeyFrame = function (unit) {
+      if (!unit || unit.length < 4) return false;
+      const isAnnexB = (unit[0] === 0 && unit[1] === 0 && unit[2] === 1) ||
+        (unit[0] === 0 && unit[1] === 0 && unit[2] === 0 && unit[3] === 1);
+      if (!isAnnexB) {
+        // AVCC: inspect each length-prefixed NAL for an IDR header byte.
+        const nals = p2.avccToNals(unit);
+        return nals.some(n => n.length > 0 && (n[0] & 0x1f) === 5);
+      }
+      const nals = p2.splitAnnexB(unit);
+      return nals.some(n => n.length > p2.nalsHeaderOffset(n) && (n[p2.nalsHeaderOffset(n)] & 0x1f) === 5);
+    };
+
+    // makeDecoder builds a VideoDecoder and its config from the first video
+    // unit, extracting SPS/PPS from the avcC-style config when present. The
+    // output/error handlers MUST be passed in the constructor: assigning
+    // decoder.output after configure() does not replace the callbacks the
+    // browser actually uses (verified in Chromium), so frames would be
+    // delivered to a dead handler and dropped silently.
+    p2.makeDecoder = async function (callbacks) {
+      const cfg = p2.pickVideoConfig();
+      if (!cfg) return { decoder: null, config: null };
+      try {
+        // isConfigSupported is async and returns { supported }. Only configure
+        // when the browser actually accepts the config; otherwise decoding
+        // would fail with an opaque error.
+        const support = await VideoDecoder.isConfigSupported(cfg);
+        if (!support || !support.supported) {
+          p2SetStatus('p2WcStatus', 'VideoDecoder 不支持该配置（codec=' + cfg.codec + '）', 'error');
+          return { decoder: null, config: null };
+        }
+        const decoder = new VideoDecoder({
+          output: callbacks.output,
+          error: callbacks.error,
+        });
+        decoder.configure(cfg);
+        // avcc=true means chunks must be length-prefixed; the FLV path feeds
+        // AVCC already, the TS path converts Annex-B -> AVCC.
+        return { decoder, config: cfg, avcc: p2.demuxed.mode === 'flv' };
+      } catch (e) {
+        p2SetStatus('p2WcStatus', 'VideoDecoder.configure 失败：' + e.message, 'error');
+        return { decoder: null, config: null };
+      }
+    };
+
+    // pickVideoConfig derives a VideoDecoderConfig from the first video unit's
+    // SPS/PPS. It parses the avcC (from FLV) or extracts from the Annex-B SPS.
+    // For FLV the SPS/PPS live in the AVC sequence header (packetType 0), which
+    // is a separate tag — so we also scan sequence-header tags here.
+    p2.pickVideoConfig = function () {
+      // Collect a candidate SPS/PPS from either the sequence header (FLV) or the
+      // in-band units (TS).
+      let sps = null, pps = null;
+      if (p2.demuxed && p2.demuxed.mode === 'flv') {
+        for (const tag of p2.demuxed.tags) {
+          if (tag.type !== 'video' || !tag.data) continue;
+          if (tag.data.length < 6) continue;
+          if ((tag.data[0] & 0x0f) !== 7) continue; // AVC
+          if (tag.data[1] === 0) { // AVC sequence header
+            // tag.data is the FLV body: [0] video header, [1] 0x00 packetType,
+            // [2..4] composition time, then avcC from [5]: [5] version,
+            // [6] profile, [7] compat, [8] level, [9] lengthSizeMinusOne,
+            // [10] numSPS, [11..] SPS len(2) + SPS...
+            const avcc = tag.data.subarray(5);
+            const numSps = avcc[5] & 0x1f;
+            let off = 6;
+            for (let i = 0; i < numSps && off + 2 <= avcc.length; i++) {
+              const slen = (avcc[off] << 8) | avcc[off + 1];
+              if (off + 2 + slen > avcc.length) break;
+              sps = avcc.subarray(off + 2, off + 2 + slen);
+              off += 2 + slen;
+            }
+            if (off < avcc.length) {
+              const numPps = avcc[off++];
+              for (let i = 0; i < numPps && off + 2 <= avcc.length; i++) {
+                const plen = (avcc[off] << 8) | avcc[off + 1];
+                if (off + 2 + plen > avcc.length) break;
+                pps = avcc.subarray(off + 2, off + 2 + plen);
+                off += 2 + plen;
+              }
+            }
+            if (sps && pps) break;
+          }
+        }
+      }
+      if (!sps || !pps) {
+        for (const u of p2.collectVideoUnits()) {
+          sps = p2.findNAL(u.data, 7);
+          pps = p2.findNAL(u.data, 8);
+          if (sps && pps) break;
+        }
+      }
+      if (sps && pps) {
+        const dims = p2.parseSPS(sps);
+        // TS delivers Annex-B (no length prefixes, no avcC box), so WebCodecs
+        // must NOT receive a description — a description plus Annex-B is
+        // rejected by the decoder (the browser expects AVCC framing when a
+        // description is present). Only FLV feeds length-prefixed AVCC and
+        // therefore gets an avcC-style description.
+        const isFlv = !!(p2.demuxed && p2.demuxed.mode === 'flv');
+        const cfg = { codec: dims.codec || 'avc1.42E01E' };
+        if (isFlv) {
+          // FLV also needs the SPS parsed for the codec string; omit coded
+          // dimensions so the browser derives them from the avcC.
+          cfg.description = p2.avcDescription(sps, pps);
+        }
+        return cfg;
+      }
+      return null;
+    };
+
+    // parseSPS extracts coded width/height from an H.264 SPS NAL (RBSP). This is
+    // best-effort: on failure it returns 0s and the caller falls back to defaults.
+    p2.parseSPS = function (sps) {
+      try {
+        // Skip the 4-byte start code (00 00 00 01 or 00 00 01).
+        let i = 0;
+        if (sps[i] === 0 && sps[i + 1] === 0 && sps[i + 2] === 1) i = 3;
+        else if (sps[i] === 0 && sps[i + 1] === 0 && sps[i + 2] === 0 && sps[i + 3] === 1) i = 4;
+        if (sps[i] !== 0x67) return { w: 0, h: 0 }; // not SPS
+
+        // Remove H.264 emulation prevention bytes (00 00 03 -> 00 00) from the
+        // SPS payload before bit parsing. A 00 00 03 sequence can appear inside
+        // the SPS RBSP; skipping it keeps the bit reader aligned with the real
+        // syntax elements. The NAL header byte (0x67) is kept.
+        const rbsp = [];
+        const start = i + 1;
+        for (let k = start; k < sps.length; k++) {
+          if (k >= 2 && sps[k] === 0x03 && sps[k - 1] === 0 && sps[k - 2] === 0) continue;
+          rbsp.push(sps[k]);
+        }
+
+        const bits = new BitReader(rbsp, 0);
+        const profile = bits.readBits(8);  // profile_idc
+        const compat = bits.readBits(8);   // constraint flags + reserved
+        const level = bits.readBits(8);    // level_idc
+        bits.readUe();              // seq_parameter_set_id
+        // The chroma_format_idc / bit_depth / qpprime_y_zero / scaling fields
+        // exist only for High-profile SPS (ITU-T H.264 Table 7-4). A baseline
+        // SPS (profile_idc=66) omits them, so reading them unconditionally
+        // shifts the bit reader and yields a bogus 16x16 size. cam1.ts is
+        // baseline, which is exactly what happened before this guard.
+        const HIGH = [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134];
+        let chroma = 1;
+        if (HIGH.includes(profile)) {
+          chroma = bits.readUe(); // chroma_format_idc (usually 1)
+          if (chroma === 3) bits.readBits(1); // separate_colour_plane_flag
+          bits.readUe();          // bit_depth_luma_minus8
+          bits.readUe();          // bit_depth_chroma_minus8
+          bits.readBits(1);       // qpprime_y_zero_transform_bypass_flag
+          const scaling = bits.readBits(1); // seq_scaling_matrix_present_flag
+          if (scaling) {
+            const n = chroma !== 3 ? 8 : 12;
+            for (let c = 0; c < n; c++) {
+              if (bits.readBits(1)) {
+                const size = c < 6 ? 16 : 64;
+                for (let j = 0; j < size; j++) {
+                  if (bits.readBits(1)) bits.readBits(8);
+                }
+              }
+            }
+          }
+        }
+        bits.readUe();              // log2_max_frame_num_minus4
+        const poc = bits.readUe();  // pic_order_cnt_type
+        if (poc === 0) bits.readUe();
+        else if (poc === 1) {
+          bits.readBits(1); bits.readUe(); bits.readUe();
+          for (let j = 0; j <= bits.readUe(); j++) bits.readUe();
+        }
+        bits.readUe();              // max_num_ref_frames
+        bits.readBits(1);           // gaps_in_frame_num_value_allowed_flag: u(1)
+        const wm = bits.readUe();   // pic_width_in_mbs_minus1: ue(v)
+        const hm = bits.readUe();   // pic_height_in_map_units_minus1: ue(v)
+        const hex = v => v.toString(16).toUpperCase().padStart(2, '0');
+        return {
+          w: (wm + 1) * 16,
+          h: (hm + 1) * 16,
+          codec: 'avc1.' + hex(profile) + hex(compat) + hex(level),
+        };
+      } catch (_) {
+        return { w: 0, h: 0, codec: 'avc1.42E01E' };
+      }
+    };
+
+    // BitReader reads big-endian bits for the H.264 SPS parser.
+    function BitReader(bytes, start) {
+      this.b = bytes; this.i = start; this.bit = 0;
+      this.readBits = function (n) {
+        let v = 0;
+        for (let k = 0; k < n; k++) {
+          const byte = this.b[this.i] || 0;
+          const b = (byte >> (7 - this.bit)) & 1;
+          v = (v << 1) | b;
+          this.bit++;
+          if (this.bit === 8) { this.bit = 0; this.i++; }
+        }
+        return v;
+      };
+      this.readUe = function () {
+        let z = 0;
+        while (this.readBits(1) === 0) z++;
+        return ((1 << z) - 1) + (z ? this.readBits(z) : 0);
+      };
+    }
+
+    // avccToNals splits a length-prefixed AVCC payload into raw NAL units
+    // (start-code stripped, so findNAL/parseSPS can operate on them).
+    p2.avccToNals = function (data) {
+      const out = [];
+      let i = 0;
+      while (i + 4 <= data.length) {
+        const len = (data[i] << 8) | data[i + 1];
+        if (i + 4 + len > data.length) break;
+        out.push(data.subarray(i + 4, i + 4 + len));
+        i += 4 + len;
+      }
+      return out;
+    };
+
+    // findNAL locates a NAL of the given type in an Annex-B unit.
+    p2.findNAL = function (data, type) {
+      const nals = p2.splitAnnexB(data);
+      for (const n of nals) {
+        const h = p2.nalsHeaderOffset(n);
+        if (n.length > h && (n[h] & 0x1f) === type) return n;
+      }
+      return null;
+    };
+
+    // avcDescription builds the avcC-style description (length-prefixed SPS+PPS)
+    // that WebCodecs expects. The SPS/PPS may be start-code prefixed (Annex-B,
+    // TS) or raw (AVCC, FLV); the 4-byte start code is stripped when present.
+    p2.avcDescription = function (sps, pps) {
+      const strip = n => (n[0] === 0 && n[1] === 0 && n[2] === 1) ? n.subarray(3)
+        : ((n[0] === 0 && n[1] === 0 && n[2] === 0 && n[3] === 1) ? n.subarray(4) : n);
+      const s = strip(sps);
+      const q = strip(pps);
+      // Layout: 6-byte avcC header, then SPS (2-byte len + data), then PPS
+      // (1-byte count + 2-byte len + data). So the buffer must hold
+      // 6 + 2 + s.length + 1 + 2 + q.length. (Previously this under-allocated by
+      // 4 bytes and the PPS set() threw "offset is out of bounds".)
+      const out = new Uint8Array(6 + 2 + s.length + 1 + 2 + q.length);
+      const dv = new DataView(out.buffer);
+      // byte4 = 0xfc | lengthSizeMinusOne. We write 4-byte NAL lengths in
+      // annexBToAvcc, so lengthSizeMinusOne = 3 => 0xff.
+      out[0] = 1; out[1] = 0x42; out[2] = 0x00; out[3] = 0x1f; out[4] = 0xfc | 3;
+      out[5] = 0xe0 | 1; // numOfSPS = 1 (high bits reserved)
+      dv.setUint16(6, s.length, false);
+      out.set(s, 8);
+      const off = 8 + s.length;
+      out[off] = 1; // numOfPPS
+      dv.setUint16(off + 1, q.length, false);
+      out.set(q, off + 3);
+      return out;
+    };
+
+    // flvVideoPayload strips the FLV video tag header and AVC packet type,
+    // returning the raw AVCC (length-prefixed) or Annex-B payload.
+    p2.flvVideoPayload = function (tag) {
+      if (tag.length < 5) return null;
+      const codecId = tag[0] & 0x0f;
+      if (codecId !== 7) return null; // AVC only
+      const avcPacketType = tag[1];
+      const body = tag.subarray(5);
+      // packetType 0 is the AVC sequence header (SPS/PPS); it is consumed by
+      // pickVideoConfig, not decoded as a frame. packetType 1 is a frame and is
+      // returned as-is: it is already AVCC, matching the decoder's description.
+      if (avcPacketType === 1) return body;
+      return null;
+    };
+    p2.avccToAnnexB = function (data) {
+      const out = [];
+      let i = 0;
+      while (i + 4 <= data.length) {
+        const len = (data[i] << 8) | data[i + 1];
+        if (i + 4 + len > data.length) break;
+        out.push(data.subarray(i + 4, i + 4 + len));
+        i += 4 + len;
+      }
+      if (!out.length) return data;
+      const total = out.reduce((a, b) => a + b.length + 4, 0);
+      const res = new Uint8Array(total);
+      let off = 0;
+      for (const b of out) {
+        res[off] = 0; res[off + 1] = 0; res[off + 2] = 0; res[off + 3] = 1;
+        res.set(b, off + 4);
+        off += 4 + b.length;
+      }
+      return res;
+    };
+
+    // annexBToAvcc converts an Annex-B unit (start codes) into an AVCC
+    // (length-prefixed) unit. WebCodecs requires AVCC when a description is
+    // supplied, so TS units need this before feeding the decoder.
+    p2.annexBToAvcc = function (data) {
+      const nals = p2.splitAnnexB(data);
+      // Each NAL becomes a 4-byte length prefix plus its header..end. A NAL may
+      // carry a 3- or 4-byte start code, so the stripped length differs.
+      const sizes = nals.map(n => 4 + (n.length - p2.nalsHeaderOffset(n)));
+      const total = sizes.reduce((a, b) => a + b, 0);
+      const res = new Uint8Array(total);
+      let off = 0;
+      for (const n of nals) {
+        const nal = n.subarray(p2.nalsHeaderOffset(n));
+        res[off] = (nal.length >> 8) & 0xff;
+        res[off + 1] = nal.length & 0xff;
+        res[off + 2] = (nal.length >> 16) & 0xff;
+        res[off + 3] = (nal.length >> 24) & 0xff;
+        res.set(nal, off + 4);
+        off += 4 + nal.length;
+      }
+      return res;
+    };
+
+    // p2.collectVideoUnits with no arg returns the units recomputed from the
+    // current demuxed state (used by pickVideoConfig).
+    p2.collectVideoUnits = function () {
+      const units = [];
+      if (!p2.demuxed) return units;
+      if (p2.demuxed.mode === 'ts') {
+        for (const pes of p2.demuxed.pes) {
+          if (pes.streamId >= 0xe0 && pes.streamId <= 0xef) {
+            units.push({ data: pes.data, key: p2.isKeyFrame(pes.data), pts: pes.pts || 0, dts: pes.dts || 0 });
+          }
+        }
+      } else {
+        for (const tag of p2.demuxed.tags) {
+          if (tag.type !== 'video') continue;
+          const payload = p2.flvVideoPayload(tag.data);
+          if (!payload) continue;
+          // FLV video payloads are already AVCC (length-prefixed), so mark them
+          // so the decoder feed does not re-convert.
+          units.push({ data: payload, key: !!tag.key, pts: 0, dts: 0, avcc: true });
+        }
+      }
+      return units;
+    };
 
     function updatePushCmds() {
       const { h, port, p } = demoBase();

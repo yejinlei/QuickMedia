@@ -320,14 +320,16 @@ func TestCRC32MPEG(t *testing.T) {
 // 13818-1 PES header (marker nibble 0x2 / 0x4), the layout FFmpeg emits.
 func TestParsePESInfoStandardPTS(t *testing.T) {
 	// PTS=900000 (10s at 90 kHz), DTS=450000 (5s), encoded with the standard
-	// encodeTS90 bit layout used by the mpegts muxer in this repository.
+	// ISO/IEC 13818-1 layout: PTS_DTS_flags at [7], PES_header_data_length at
+	// [8], PTS at [9-13] and DTS at [14-18]. This is the layout FFmpeg emits.
 	pes := []byte{
 		0x00, 0x00, 0x01, 0xE0,
 		0x00, 0x00,
-		0xC0,                   // flags: 11 = PTS + DTS present
+		0x80,                   // '10' + flags = PTS/DTS present
+		0xC0,                   // PTS_DTS_flags(2) = 11 => PTS+DTS
+		0x0A,                   // PES_header_data_length = 10 (PTS 5 + DTS 5)
 		0x21, 0x00, 0x37, 0x77, 0x41, // PTS (0x2 marker) = 900000
 		0x41, 0x00, 0x1B, 0xBB, 0xA1, // DTS (0x4 marker) = 450000
-		0x00,                   // header_data_length = 0
 		0x41, 0x42, 0x43, 0x44, 0x45, // "ABCDE"
 	}
 	info, ok := ParsePESInfo(pes)
@@ -343,8 +345,8 @@ func TestParsePESInfoStandardPTS(t *testing.T) {
 	if !info.HasDTS || info.DTS != 450000 {
 		t.Errorf("DTS = %d (has=%v), want 450000", info.DTS, info.HasDTS)
 	}
-	if info.PayloadStart != 18 {
-		t.Errorf("payloadStart = %d, want 18", info.PayloadStart)
+	if info.PayloadStart != 19 {
+		t.Errorf("payloadStart = %d, want 19", info.PayloadStart)
 	}
 	if string(pes[info.PayloadStart:]) != "ABCDE" {
 		t.Errorf("payload = %q", pes[info.PayloadStart:])
@@ -398,8 +400,9 @@ func TestParsePESInfoNoTimestamps(t *testing.T) {
 	pes := []byte{
 		0x00, 0x00, 0x01, 0xC0,
 		0x00, 0x00,
-		0x00,             // flags: no PTS/DTS
-		0x00,             // header_data_length = 0
+		0x80,             // '10' + flags (no PTS/DTS)
+		0x00,             // PTS_DTS_flags = 00 (no timestamps)
+		0x00,             // PES_header_data_length = 0
 		0x41, 0x42, 0x43, // "ABC"
 	}
 	info, ok := ParsePESInfo(pes)
@@ -411,6 +414,9 @@ func TestParsePESInfoNoTimestamps(t *testing.T) {
 	}
 	if info.HasPTS || info.HasDTS {
 		t.Errorf("unexpected timestamps: hasPts=%v hasDts=%v", info.HasPTS, info.HasDTS)
+	}
+	if info.PayloadStart != 9 {
+		t.Errorf("payloadStart = %d, want 9", info.PayloadStart)
 	}
 	if string(pes[info.PayloadStart:]) != "ABC" {
 		t.Errorf("payload = %q", pes[info.PayloadStart:])

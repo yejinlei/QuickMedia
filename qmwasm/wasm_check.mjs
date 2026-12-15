@@ -39,21 +39,23 @@ if (!qm) throw new Error('qmWasm not exported');
 // which is what FFmpeg and GStreamer emit. QuickMedia's own writer uses a
 // different layout, so this exercise proves the demuxer handles both.
 function buildCrossPacketTS() {
-    // Payload length is chosen so the whole PES is an exact multiple of 184, the
+  // Payload length is chosen so the whole PES is an exact multiple of 184, the
   // TS packet payload size. That avoids a partial final packet: adaptation
   // field length is only 4 bits (max 15), so a remainder smaller than 169
-  // cannot be padded to 188 bytes at all. 13 header + 2011 payload = 2024 =
+  // cannot be padded to 188 bytes at all. 14 header + 2010 payload = 2024 =
   // 11 * 184, so the PES spans eleven packets and still crosses many boundaries.
-  const payload = new Uint8Array(2011);
+  const payload = new Uint8Array(2010);
   for (let i = 0; i < payload.length; i++) payload[i] = (i * 31) & 0xff;
 
-  // Standard PES header with PTS only (PTS_DTS_flags = 0x80 at byte 6):
+  // Standard ISO/IEC 13818-1 PES header with PTS only:
   //   [0-2]  00 00 01 prefix
   //   [3]    0xE0 stream_id (video)
   //   [4-5]  PES_packet_length = everything after these two bytes
-  //   [6]    0x80 PTS_DTS_flags=10 | optional_extension_flag=1
-  //   [7-11] PTS field, marker nibble 0x2
-  //   [12]   PES_header_data_length = 0, payload at [13]
+  //   [6]    0x80 '10' + flags (PTS/DTS present)
+  //   [7]    0x80 PTS_DTS_flags=10 (PTS only)
+  //   [8]    0x05 PES_header_data_length = 5 (PTS field)
+  //   [9-13] PTS field, marker nibble 0x2
+  //   [14+]  payload
   // PTS encodes 900000 ticks (10s at 90 kHz) in the standard 33-bit field:
   //   byte0 = 0x21 (marker 0010, pts[32..30]=0, trailing 1)
   //   byte1 = pts[29..22]   = 0x00
@@ -61,15 +63,16 @@ function buildCrossPacketTS() {
   //   byte3 = pts[14..7]    = 0x77
   //   byte4 = 0x41 (1 | pts[6..0]  = 0x20)
   const pts = [0x21, 0x00, 0x37, 0x77, 0x41];
-  const pes = new Uint8Array(13 + payload.length);
+  const pes = new Uint8Array(14 + payload.length);
   pes[0] = 0x00; pes[1] = 0x00; pes[2] = 0x01; pes[3] = 0xe0;
   const pesLen = pes.length - 6;
   pes[4] = (pesLen >> 8) & 0xff;
   pes[5] = pesLen & 0xff;
   pes[6] = 0x80;
-  pes.set(pts, 7);
-  pes[12] = 0x00;
-  pes.set(payload, 13);
+  pes[7] = 0x80;
+  pes[8] = 0x05;
+  pes.set(pts, 9);
+  pes.set(payload, 14);
 
   // Split the PES into 184-byte payloads across transport packets. PUSI is set
   // only on the first packet; the remaining packets continue the same PES.

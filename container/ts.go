@@ -404,7 +404,10 @@ func TSPayload(pkt []byte) []byte {
 	switch afc {
 	case 0: // payload only
 		return pkt[4:]
-	case 2: // payload with adaptation field: the field precedes the payload
+	case 2, 3: // payload with adaptation field: the field precedes the payload.
+		// AFC=3 is formally reserved, but real-world muxers (notably ffmpeg)
+		// emit it to mean "adaptation field + payload". Treat it like AFC=2 so
+		// genuine media streams are not silently dropped.
 		if len(pkt) < 5 {
 			return nil
 		}
@@ -414,7 +417,7 @@ func TSPayload(pkt []byte) []byte {
 		}
 		return pkt[5+alen:]
 	}
-	// 1 = adaptation field only, 3 = reserved.
+	// 1 = adaptation field only.
 	return nil
 }
 
@@ -502,14 +505,13 @@ func ParsePESInfo(data []byte) (PESInfo, bool) {
 	info := PESInfo{StreamID: data[3]}
 
 	if start, ok := standardPESStart(data); ok {
-		flags := data[6]
-		ptsDts := flags >> 6
+		ptsDts := data[7] >> 6
 		if ptsDts == 0x02 || ptsDts == 0x03 {
-			info.PTS = decodeTS90(data[7:12])
+			info.PTS = decodeTS90(data[9:14])
 			info.HasPTS = true
 		}
 		if ptsDts == 0x03 {
-			info.DTS = decodeTS90(data[12:17])
+			info.DTS = decodeTS90(data[14:19])
 			info.HasDTS = true
 		}
 		info.PayloadStart = start
@@ -583,59 +585,69 @@ func decodeTS90QM(b []byte) uint64 {
 // standardPESStart returns the payload start index for the standard PES layout
 // and whether it is plausible.
 //
-// ISO/IEC 13818-1 PES header layout (fixed part is 7 bytes, [0-6]):
+// ISO/IEC 13818-1 PES header layout (fixed part is 8 bytes, [0-7]):
 //
 //	[0-2]  packet_start_code_prefix 0x000001
 //	[3]    stream_id
 //	[4-5]  PES_packet_length
-//	[6]    '10' PTS_DTS_flags(2) ESCR ES_rate DSM trick CRC ext(4)
+//	[6]    '10' scrambling(2) priority alignment copyright original(3)
+//	[7]    PTS_DTS_flags(2) ESCR ES_rate DSM trick CRC ext(4)
+//	[8]    PES_header_data_length
+//	[9..]  optional fields, i.e. PTS at [9-13] and DTS at [14-18] when present
 //
-// Then, depending on PTS_DTS_flags:
+// Then, depending on PTS_DTS_flags (read from [7], not [6]):
 //
-//	00: [7]   PES_header_data_length, payload at 8 + hdr
-//	10: [7-11] PTS, [12] PES_header_data_length, payload at 13 + hdr
-//	11: [7-11] PTS, [12-16] DTS, [17] PES_header_data_length, payload at 18 + hdr
+//	00: payload at 9 + hdr
+//	10: PTS at [9-13], payload at 9 + hdr
+//	11: PTS at [9-13], DTS at [14-18], payload at 9 + hdr
 //
-// A standard PTS field begins with a nibble that is 0x2 for PTS and 0x4 for
-// DTS, which QuickMedia's reserved byte (always 0x00) never produces. This is
+// A standard PTS field begins with a marker nibble of 0x2 (PTS) or 0x4 (DTS),
+// which QuickMedia's reserved byte at [7] (always 0x00) never produces. That is
 // what keeps the two layouts from being confused.
 func standardPESStart(data []byte) (int, bool) {
-	if len(data) < 8 {
+	if len(data) < 9 {
 		return 0, false
 	}
-	flags := data[6]
-	ptsDts := flags >> 6
-	var headerLen int
-	var start int
+	ptsDts := data[7] >> 6
 	switch ptsDts {
 	case 0x00:
-		// No PTS/DTS: header_data_length is at [7]; payload at 8 + hdr.
-		headerLen = int(data[7])
-		start = 8
+		// No PTS/DTS. If [6] still carries PTS/DTS markers in the lower bits,
+		// this is QuickMedia's writer (whose flags live at [6] and whose
+		// timestamps follow the optional header) rather than a timestamp-less
+		// standard PES; fall through so the caller can decode those.
+		if data[6]&0x18 != 0 {
+			return 0, false
+		}
 	case 0x02:
-		// PTS only: PTS at [7-11], header_data_length at [12].
-		if len(data) < 13 || data[7]>>4 != 0x2 {
+		// PTS only: PTS at [9-13]. Accept the spec's 0x2 marker plus 0x3,
+		// which some muxers emit.
+		if len(data) < 14 {
 			return 0, false
 		}
-		headerLen = int(data[12])
-		start = 13
+		m := data[9] >> 4
+		if m != 0x2 && m != 0x3 {
+			return 0, false
+		}
 	case 0x03:
-		// PTS+DTS: PTS at [7-11], DTS at [12-16], header_data_length at [17].
-		if len(data) < 18 || data[7]>>4 != 0x2 || data[12]>>4 != 0x4 {
+		// PTS+DTS: PTS at [9-13], DTS at [14-18].
+		if len(data) < 19 {
 			return 0, false
 		}
-		headerLen = int(data[17])
-		start = 18
+		pm, dm := data[9]>>4, data[14]>>4
+		if (pm != 0x2 && pm != 0x3) || (dm != 0x4 && dm != 0x1) {
+			return 0, false
+		}
 	default:
 		// 01 is reserved/forbidden.
 		return 0, false
 	}
 	// Header data length is bounded by the PES spec (max ~256, realistically
 	// small). A wildly large value means the guess is wrong.
+	headerLen := int(data[8])
 	if headerLen > 64 {
 		return 0, false
 	}
-	start += headerLen
+	start := 9 + headerLen
 	if start > len(data) {
 		return 0, false
 	}
