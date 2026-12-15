@@ -22,7 +22,7 @@ const PAGES = [
   {
     file: 'qmwasm.html',
     fns: ['p2Start', 'p2Stop', 'p2OnSourceChange', 'p2OnFile', 'p2FetchSource',
-      'p2PlayMSE', 'p2RenderWebCodecs', 'demoBase'],
+      'p2PlayMSE', 'p2RenderWebCodecs', 'demoBase', 'rxRun', 'rxDownload'],
     missingFns: [],
   },
 ];

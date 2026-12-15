@@ -90,6 +90,33 @@ var api = js.ValueOf(map[string]any{
 		}
 		return probe(data)
 	}),
+	// remuxTS2FLV demuxes raw MPEG-TS bytes and remuxes the elementary streams
+	// into an FLV container. It converts each PES payload from Annex-B (the TS
+	// byte-stream form) to AVCC (the FLV length-prefixed form) before packing,
+	// so the output FLV is directly playable.
+	"remuxTS2FLV": js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return errObj("remuxTS2FLV: missing data argument")
+		}
+		data, err := jsBytes(args[0])
+		if err != "" {
+			return errObj(err)
+		}
+		return remuxTS2FLV(data)
+	}),
+	// remuxFLV2TS demuxes an FLV container and remuxes the elementary streams
+	// into MPEG-TS. It converts each video tag body from AVCC to Annex-B (the TS
+	// byte-stream form) before packing.
+	"remuxFLV2TS": js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return errObj("remuxFLV2TS: missing data argument")
+		}
+		data, err := jsBytes(args[0])
+		if err != "" {
+			return errObj(err)
+		}
+		return remuxFLV2TS(data)
+	}),
 })
 
 // parseTS implements the parseTS export. It accepts raw MPEG-TS bytes and
@@ -176,6 +203,19 @@ func packFLV(units js.Value) js.Value {
 		frames = append(frames, f...)
 	}
 	return jsFramesOut(frames)
+}
+
+// remuxTS2FLV demuxes MPEG-TS bytes and remuxes the elementary streams into a
+// complete FLV byte stream. It delegates to wasmexport.TS2FLV, which is pure Go
+// and unit-testable.
+func remuxTS2FLV(data []byte) js.Value {
+	return jsBytesOut(wasmexport.TS2FLV(data))
+}
+
+// remuxFLV2TS demuxes an FLV container and remuxes the elementary streams into
+// a complete MPEG-TS byte stream. It delegates to wasmexport.FLV2TS.
+func remuxFLV2TS(data []byte) js.Value {
+	return jsBytesOut(wasmexport.FLV2TS(data))
 }
 
 // probe runs the stream analysis and returns a summary object. It reuses the

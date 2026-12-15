@@ -134,3 +134,15 @@ console.log('PASS: parseTS extracts PTS/DTS/streamId (pts=' + p0.pts + ' streamI
 
 const pr = qm.probe(all);
 console.log('probe:', JSON.stringify({ packets: pr.packets, pes: pr.pes, pids: pr.pids }));
+
+// P3 remux: remuxTS2FLV must produce a byte stream with an FLV header. The
+// synthetic payload above is not real H.264 NALs, so ParseAnnexB yields no
+// frames and the FLV carries only the header — that is the expected framing
+// result. The real NAL round-trip (TS->FLV->TS) is covered by the Go unit
+// tests in qmwasm/wasmexport/remux_test.go.
+const flv = qm.remuxTS2FLV(all);
+if (!flv || flv.length < 13) throw new Error('remuxTS2FLV returned empty FLV');
+if (flv[0] !== 0x46 || flv[1] !== 0x4c || flv[2] !== 0x56) {
+  throw new Error('remuxTS2FLV FLV header = ' + flv[0].toString(16) + ' ' + flv[1].toString(16) + ' ' + flv[2].toString(16));
+}
+console.log('PASS: remuxTS2FLV -> FLV header OK (' + flv.length + ' bytes, synthetic payload yields header-only)');

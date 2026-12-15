@@ -260,6 +260,32 @@ node build_bundle.mjs   # -> docs/qmwasm_bundle.js</code></pre>
           </div>
         </div>
 
+        <!-- 转封装（remux）：用 qmwasm 在浏览器里做容器互转，不改码流。 -->
+        <div class="feat" style="padding:14px;margin-top:18px">
+          <div class="p-head" style="margin-bottom:8px">
+            <div class="p-title"><span class="p-dot"></span>转封装 · TS ↔ FLV（remux，不改码流）</div>
+            <span class="p-status" id="rxStatus">待机</span>
+          </div>
+          <div class="qm-toolbar" style="position:static;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">
+            <div class="qm-field">
+              <label for="rxFile">输入文件</label>
+              <input id="rxFile" type="file" accept=".ts,.flv,.m2ts" />
+            </div>
+            <div class="qm-field">
+              <label for="rxTo">输出容器</label>
+              <select id="rxTo">
+                <option value="flv">FLV（从 TS）</option>
+                <option value="ts">TS（从 FLV）</option>
+              </select>
+            </div>
+            <div class="qm-actions" style="align-items:flex-end">
+              <button class="btn btn-primary" style="padding:8px 16px;font-size:13px" onclick="rxRun()">⇄ 转封装</button>
+              <button class="btn btn-secondary" style="padding:8px 14px;font-size:13px" onclick="rxDownload()">⬇ 下载结果</button>
+            </div>
+          </div>
+          <div class="qm-codecs" id="rxInfo"><span class="qm-codec">选择输入文件与目标容器，点击“转封装”。码流（H.264/AAC）原样保留。</span></div>
+        </div>
+
       <!-- demoBase() reads these connection fields in server-source mode. They
            are hidden here: the qmwasm page is a single-purpose lab, but the P2
            fetch path still needs the same element ids. -->
@@ -994,6 +1020,72 @@ async function demoProbeOrigin() {
       }
       return units;
     };
+
+    // ---- 转封装（remux）：容器互转，码流原样保留。----
+    // The page reuses the bundled qmWasm exports. remuxTS2FLV/remuxFLV2TS return
+    // a Uint8Array (the complete target container) or an object with .error.
+    const rx = { bytes: null, name: null };
+    function rxSetInfo(html, ok) {
+      const el = document.getElementById('rxInfo');
+      el.innerHTML = html;
+      el.className = 'qm-codecs' + (ok ? '' : '');
+    }
+    function rxStatus(text) {
+      const el = document.getElementById('rxStatus');
+      if (el) el.textContent = text;
+    }
+    async function rxRun() {
+      const fileEl = document.getElementById('rxFile');
+      const to = document.getElementById('rxTo').value;
+      const f = fileEl.files && fileEl.files[0];
+      if (!f) { rxSetInfo('<span class="qm-codec warn">请先选择输入文件</span>'); return; }
+      rx.bytes = null;
+      rx.name = null;
+      rxStatus('转换中…');
+      rxSetInfo('<span class="qm-codec">读取 ' + f.name + '（' + (f.size / 1024).toFixed(1) + ' KB）…</span>');
+      const buf = await f.arrayBuffer();
+      const src = new Uint8Array(buf);
+      try {
+        await p2EnsureWasm();
+      } catch (e) {
+        rxStatus('失败');
+        rxSetInfo('<span class="qm-codec warn">' + escapeHTML(e.message) + '</span>');
+        return;
+      }
+      rxStatus('转换中…');
+      rxSetInfo('<span class="qm-codec">调用 qmWasm.' + (to === 'flv' ? 'remuxTS2FLV' : 'remuxFLV2TS') + '（' + (src.length / 1024).toFixed(1) + ' KB 输入）…</span>');
+      let out;
+      try {
+        out = to === 'flv' ? window.qmWasm.remuxTS2FLV(src) : window.qmWasm.remuxFLV2TS(src);
+      } catch (e) {
+        rxStatus('失败');
+        rxSetInfo('<span class="qm-codec warn">转封装异常：' + escapeHTML(e.message) + '</span>');
+        return;
+      }
+      if (!out || !out.length) {
+        rxStatus('失败');
+        rxSetInfo('<span class="qm-codec warn">转封装输出为空：未找到可转封装的轨道（检查码流是否为 H.264/AAC）</span>');
+        return;
+      }
+      rx.bytes = new Uint8Array(out);
+      const ext = to === 'flv' ? '.flv' : '.ts';
+      const base = (f.name || 'media').replace(/\.(ts|flv|m2ts)$/i, '');
+      rx.name = base + ext;
+      rxStatus('完成');
+      rxSetInfo('<span class="qm-codec">✓ 转封装完成：' + (rx.bytes.length / 1024).toFixed(1) + ' KB → ' + rx.name + '。点击“下载结果”。</span>');
+    }
+    function rxDownload() {
+      if (!rx.bytes || !rx.name) { rxSetInfo('<span class="qm-codec warn">先转封装，再下载</span>'); return; }
+      const blob = new Blob([rx.bytes], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = rx.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    }
 
     // The demo helpers read QuickMedia connection fields; the page provides the
     // same element ids so server-source mode works identically.

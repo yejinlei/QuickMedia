@@ -608,3 +608,62 @@ func ParseFLVTags(data []byte) ([][]byte, []byte, error) {
 	}
 	return bodies, types, nil
 }
+
+// TagHeader is the parsed header of one FLV tag.
+type TagHeader struct {
+	Type      byte
+	Timestamp uint32
+	StreamID  uint32
+}
+
+// ParseFLVTagsWithTS splits a byte stream into tag bodies, types, and headers.
+// It returns the timestamp (in milliseconds) and stream ID for each tag. The
+// timestamp lives in bytes 4..7 of the 11-byte tag header: 24 bits big-endian
+// plus one extension byte (the 0x80 flag + the high byte).
+//
+// The same tolerances as ParseFLVTags apply: an empty leading body is skipped
+// and a 3-byte PreviousTagSize is accepted.
+func ParseFLVTagsWithTS(data []byte) ([][]byte, []byte, []TagHeader, error) {
+	var bodies [][]byte
+	var types []byte
+	var headers []TagHeader
+
+	at := 0
+	if len(data) >= 4 && data[0] == 'F' && data[1] == 'L' && data[2] == 'V' {
+		if len(data) < 13 {
+			return nil, nil, nil, errors.New("flv: truncated header")
+		}
+		at = 13
+	}
+	for at+11 <= len(data) {
+		tagType := data[at]
+		bodySize := uint32(data[at+1])<<16 | uint32(data[at+2])<<8 | uint32(data[at+3])
+		if at+11+int(bodySize) > len(data) {
+			break
+		}
+		body := data[at+11 : at+11+int(bodySize)]
+		if len(body) > 0 {
+			bodies = append(bodies, body)
+			types = append(types, tagType)
+			// timestamp: 24-bit big-endian at [at+4..at+6], extension byte at
+			// [at+7]. Bit 7 of the extension byte is the 0x80 flag (reserved);
+			// the remaining 8 bits are the high byte of the timestamp.
+			ts := uint32(data[at+4])<<16 | uint32(data[at+5])<<8 | uint32(data[at+6])
+			ext := data[at+7]
+			if ext&0x80 != 0 {
+				ts |= uint32(ext&0x7F) << 24
+			}
+			streamID := uint32(data[at+8])<<16 | uint32(data[at+9])<<8 | uint32(data[at+10])
+			headers = append(headers, TagHeader{Type: tagType, Timestamp: ts, StreamID: streamID})
+		}
+		nxt := at + 11 + int(bodySize)
+		if nxt+4 <= len(data) {
+			at = nxt + 4
+		} else if nxt+3 <= len(data) {
+			at = nxt + 3
+		} else {
+			break
+		}
+	}
+	return bodies, types, headers, nil
+}
