@@ -1074,3 +1074,62 @@ systemctl daemon-reload && systemctl enable --now quickmedia
 ---
 
 *完整架构（L0-L5 分层、Ring Buffer 零拷贝、Segmenter 生命周期、Peer Mesh Singleflight 级联）见 `docs/architecture-manual.md`。二进制入口 `cmd/quickmedia/main.go`。*
+
+
+---
+
+## 9. qmwasm 浏览器端 WebAssembly 媒体引擎使用手册
+
+`qmwasm` 将 QuickMedia 的纯 Go 媒体容器层（TS / FLV 解析与封装、H.264 / H.265 比特流探测与 `avcC`/`hvcC` 构建）编译为 WebAssembly，可在浏览器内无后端直接运行。
+
+- **在线体验页**：`https://yejinlei.github.io/QuickMedia/qmwasm.html`
+
+### 9.1 编译与打包
+```bash
+cd qmwasm
+# 1. 运行 Go 单元测试（含 H.264/H.265 探测与 TS/FLV 封装）
+go test -v ./wasmexport/...
+
+# 2. 编译压缩版 qmwasm.wasm
+GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o qmwasm.wasm .
+
+# 3. 打包生成浏览器单文件 Bundle（docs/qmwasm_bundle.js）
+GO_RELEASE=$(go env GOROOT) node build_bundle.mjs
+```
+
+### 9.2 JavaScript API 参考（全局对象 `window.qmWasm`）
+
+| 方法 | 参数 | 返回值 / 说明 |
+| :--- | :--- | :--- |
+| `qmWasm.version()` | 无 | 返回当前 `qmwasm` 版本号 |
+| `qmWasm.parseTS(u8)` | `Uint8Array`（MPEG-TS 字节） | 返回 PES 数组 `[{ pid, pts, dts, streamId, data, key }]` |
+| `qmWasm.parseFLV(u8)` | `Uint8Array`（FLV 字节） | 返回 FLV Tag 数组 `[{ type, data, key, config, audio }]` |
+| `qmWasm.packTS(units)` / `muxTS(units)` | `Unit[]` | 将 H.264/H.265/AAC 单元封装为标准 188 字节 MPEG-TS `Uint8Array` |
+| `qmWasm.muxFLV(units)` | `Unit[]` | 封装为完整 FLV（H.264）或 Enhanced-FLV `hvc1`（H.265）`Uint8Array` |
+| `qmWasm.probeCodec(u8, hint?)` | `Uint8Array`, `"h264"\|"h265"` | 自动提取 VPS/SPS/PPS、关键帧标记、WebCodecs `codec` 字符串及 `avcC`/`hvcC` `description` |
+| `qmWasm.annexBToLengthPrefixed(u8)` | `Uint8Array` | Annex-B 转 4 字节长度前缀（AVCC/HVCC，供 WebCodecs 解码） |
+| `qmWasm.lengthPrefixedToAnnexB(u8)` | `Uint8Array` | AVCC/HVCC 转 Annex-B（供 MPEG-TS 封装） |
+
+### 9.3 浏览器接入 H.264 / H.265 WebCodecs 示例
+```javascript
+// 1. 探测本地或拉流得到的 H.264 / H.265 关键帧
+const info = qmWasm.probeCodec(annexBBytes);
+// info.codec: "h264" 或 "h265"
+// info.webcodecs: "avc1.640028" 或 "hvc1.1.6.L93.B0"
+// info.description: Uint8Array (avcC 或 hvcC)
+
+// 2. 配置浏览器硬件 VideoDecoder
+const decoder = new VideoDecoder({
+  output: (frame) => { ctx.drawImage(frame, 0, 0); frame.close(); },
+  error: (e) => console.error(e),
+});
+decoder.configure({ codec: info.webcodecs, description: info.description });
+
+// 3. 转换为长度前缀格式送入解码
+const chunkData = qmWasm.annexBToLengthPrefixed(annexBBytes);
+decoder.decode(new EncodedVideoChunk({
+  type: info.isKey ? 'key' : 'delta',
+  timestamp: 0,
+  data: chunkData,
+}));
+```
