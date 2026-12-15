@@ -1387,7 +1387,15 @@ async function demoProbeOrigin() {
     <div style="background:#070b14;border:1px solid #1e293b;border-radius:10px;padding:14px;margin-bottom:14px">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
         <strong style="color:#38bdf8">📂 本地多媒体文件播放 &amp; H.264/H.265 WASM 探测</strong>
-        <span id="qmLocalStat" style="font-size:12px;color:#34d399">请选择本地文件</span>
+        <span id="qmLocalStat" style="font-size:12px;color:#34d399">点击下方一键在线样本，或选择本地文件</span>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <button onclick="qmLoadOnlineSample('sample_h264.mp4')" style="background:#0284c7;color:#fff;border:none;border-radius:6px;padding:6px 10px;font-size:12px;cursor:pointer">▶ H.264 MP4</button>
+        <button onclick="qmLoadOnlineSample('sample_h265.mp4')" style="background:#0284c7;color:#fff;border:none;border-radius:6px;padding:6px 10px;font-size:12px;cursor:pointer">▶ H.265 MP4</button>
+        <button onclick="qmLoadOnlineSample('sample_h264.flv')" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:6px 10px;font-size:12px;cursor:pointer">🔍 H.264 FLV</button>
+        <button onclick="qmLoadOnlineSample('sample_h264.ts')" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:6px 10px;font-size:12px;cursor:pointer">🔍 H.264 TS</button>
+        <button onclick="qmLoadOnlineSample('sample_h264.h264')" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:6px 10px;font-size:12px;cursor:pointer">🧬 探测 H.264 裸流</button>
+        <button onclick="qmLoadOnlineSample('sample_h265.h265')" style="background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:6px 10px;font-size:12px;cursor:pointer">🧬 探测 H.265 裸流</button>
       </div>
       <input type="file" accept="video/*,audio/*,.flv,.ts,.mkv,.mov,.mp4,.webm,.h264,.h265,.hevc,.mp3,.wav,.ogg,.aac" onchange="qmPlayAndProbeLocal(this.files[0])" style="color:#e2e8f0;font-size:13px;margin-bottom:10px" />
       <video id="qmLocalVideo" controls playsinline style="width:100%;max-height:280px;background:#000;border-radius:8px;display:block;margin-bottom:8px"></video>
@@ -1407,6 +1415,19 @@ ffmpeg -f lavfi -i testsrc=size=640x360:rate=25:duration=5 -c:v libx265 -preset 
 
   <script>
     let qmLocalObjURL = null;
+    async function qmLoadOnlineSample(name) {
+      const st = document.getElementById('qmLocalStat');
+      st.textContent = '正在加载在线样本 ' + name + '...';
+      try {
+        const res = await fetch('./samples/' + name);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const blob = await res.blob();
+        const file = new File([blob], name, { type: blob.type });
+        await qmPlayAndProbeLocal(file);
+      } catch (e) {
+        st.textContent = '加载失败: ' + e.message;
+      }
+    }
     async function qmPlayAndProbeLocal(file) {
       if (!file) return;
       if (qmLocalObjURL) { URL.revokeObjectURL(qmLocalObjURL); qmLocalObjURL = null; }
