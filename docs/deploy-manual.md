@@ -2,6 +2,48 @@
 
 `qm` 是 QuickMedia 官方轻量级部署与运维管理工具，`install.sh` 负责本机安装 `qm`，随后即可通过 SSH 一键部署单机组件或多节点集群。
 
+## 组件部署拓扑图
+
+```mermaid
+flowchart TB
+  OPS["运维本机<br/>qm CLI (SSH + systemd 编排)"]
+
+  subgraph GW["入口网关"]
+    CADDY["caddy<br/>自动 HTTPS / WSS (:443 / :8443)"]
+  end
+
+  subgraph CTRL["管控层"]
+    CONSOLE["qmconsole<br/>Vue 3 + Go 管控平台 (:8090)"]
+    DB[("SQLite / MySQL / TiDB")]
+    CONSOLE --> DB
+  end
+
+  subgraph MEDIA["流媒体集群 (无中心 Peer Mesh)"]
+    QM1["quickmedia Node A<br/>HTTP :8080 · RTSP :8554 · RTMP :1935 · SRT :9000"]
+    QM2["quickmedia Node B<br/>HTTP :8080 · RTSP :8554 · RTMP :1935 · SRT :9000"]
+    QM1 <-->|"HTTP 心跳 & 按需二进制级联回源"| QM2
+  end
+
+  subgraph OBS["可观测栈"]
+    NE["node_exporter (:9100)<br/>主机 CPU / 内存 / 磁盘 / 网卡"]
+    PROM["prometheus (:9090)<br/>采集 /metrics"]
+    GRAF["grafana (:3000)<br/>内置 QuickMedia 仪表盘"]
+    PROM --> GRAF
+  end
+
+  OPS -.->|"qm component / cluster deploy"| GW
+  OPS -.->|"SSH 部署与生命周期管理"| CTRL
+  OPS -.->|"SSH 部署与生命周期管理"| MEDIA
+  OPS -.->|"SSH 部署与生命周期管理"| OBS
+
+  CADDY -->|"反代管控 UI & API"| CONSOLE
+  CADDY -->|"反代 FLV / TS / HLS / DASH / WHEP"| MEDIA
+  CONSOLE -->|"多节点纳管 & 代理"| MEDIA
+  CONSOLE -.->|"采集主机资源"| NE
+  PROM -->|"抓取业务指标"| MEDIA
+  PROM -->|"抓取主机指标"| NE
+```
+
 ## 模型总览
 
 ```

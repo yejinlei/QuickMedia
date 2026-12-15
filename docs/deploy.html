@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>QuickMedia — 部署工具 (qm)</title>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
   <style>
     :root {
       --bg: #070b14; --bg2: #0f172a; --card: rgba(30, 41, 59, 0.72);
@@ -58,6 +59,7 @@
     .doc table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px; display: block; overflow-x: auto; }
     .doc th, .doc td { border: 1px solid var(--border); padding: 9px 12px; text-align: left; }
     .doc th { background: #1e293b; color: #f8fafc; }
+    .doc .mermaid { background: #070b14; border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin: 16px 0; text-align: center; overflow-x: auto; }
     footer { border-top: 1px solid var(--border); padding: 28px 24px; text-align: center; color: var(--muted); font-size: 13px; }
   
     html { color-scheme: dark; }
@@ -117,6 +119,7 @@
   <footer>QuickMedia · Apache-2.0 License · 高性能多协议流媒体服务器</footer>
 
   <script>
+    if (window.mermaid) mermaid.initialize({ startOnLoad: false, theme: 'dark' });
     (async () => {
       const content = document.getElementById('docContent');
       const tocList = document.getElementById('tocList');
@@ -134,6 +137,13 @@
           tocHtml.push(`<a class="${cls}" href="#${id}">${h.textContent}</a>`);
         });
         tocList.innerHTML = tocHtml.join('') || '<span style="color:var(--muted)">无目录</span>';
+        content.querySelectorAll('pre code.language-mermaid').forEach(code => {
+          const div = document.createElement('div');
+          div.className = 'mermaid';
+          div.textContent = code.textContent;
+          code.parentElement.replaceWith(div);
+        });
+        if (window.mermaid) await mermaid.run({ nodes: content.querySelectorAll('.mermaid') });
       } catch (err) {
         content.innerHTML = '<h1>文档加载失败</h1><p>' + err.message + '</p>';
       }
