@@ -7,6 +7,7 @@ CLAUDE.md
 .scratch-tscheck/
 .scratch-p2/
 .trae-aicc/
+.trae-html-share-packages/
 
 # editor scratch
 *.swp
