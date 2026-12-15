@@ -77,6 +77,27 @@ var api = js.ValueOf(map[string]any{
 		}
 		return packFLV(args[0])
 	}),
+	// muxTS packs an array of units into a complete MPEG-TS byte stream. Each
+	// unit is { codec, kind, payload, pts, dts, key }. Unlike packTS, which
+	// returns raw 188-byte packets without a program map, muxTS emits the PAT
+	// and PMT tables and the correct stream type, so the output is directly
+	// playable. Video payloads are AVCC (the form a VideoEncoder chunk carries)
+	// and are converted to Annex-B internally.
+	"muxTS": js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return errObj("muxTS: missing units argument")
+		}
+		return muxTS(args[0])
+	}),
+	// muxFLV packs an array of units into a complete FLV byte stream. Each unit
+	// is the same shape as muxTS. Unlike packFLV, which returns raw tag bodies,
+	// muxFLV emits the 13-byte FLV header and EncodeTag-framed tags.
+	"muxFLV": js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return errObj("muxFLV: missing units argument")
+		}
+		return muxFLV(args[0])
+	}),
 	// probe runs the stream analysis (PCR jitter, GOP interval, keyframe
 	// cadence) on TS bytes and returns a summary object. This is the diagnostic
 	// capability that ffmpeg.wasm does not provide.
@@ -205,6 +226,18 @@ func packFLV(units js.Value) js.Value {
 	return jsFramesOut(frames)
 }
 
+// muxTS packs an array of unit objects into a complete MPEG-TS byte stream. It
+// delegates to wasmexport.MuxTS, which is pure Go and unit-testable, and returns
+// the full stream as a single Uint8Array.
+func muxTS(units js.Value) js.Value {
+	return jsBytesOut(wasmexport.MuxTS(unitsFromJS(units)))
+}
+
+// muxFLV packs an array of unit objects into a complete FLV byte stream.
+func muxFLV(units js.Value) js.Value {
+	return jsBytesOut(wasmexport.MuxFLV(unitsFromJS(units)))
+}
+
 // remuxTS2FLV demuxes MPEG-TS bytes and remuxes the elementary streams into a
 // complete FLV byte stream. It delegates to wasmexport.TS2FLV, which is pure Go
 // and unit-testable.
@@ -325,6 +358,24 @@ func unitFromJS(o js.Value) *stream.Unit {
 		DTS:     timeFromJS(o.Get("dts")),
 		Key:     o.Get("key").Bool(),
 	}
+}
+
+// unitsFromJS converts a JS array of unit objects into a Go slice. It returns an
+// empty slice for a nil or malformed array, matching the value-only convention
+// used at this boundary.
+func unitsFromJS(arr js.Value) []stream.Unit {
+	if arr.Type() != js.TypeObject || arr.Get("length").Type() != js.TypeNumber {
+		return nil
+	}
+	out := make([]stream.Unit, 0, arr.Length())
+	for i := 0; i < arr.Length(); i++ {
+		u := unitFromJS(arr.Index(i))
+		if u == nil {
+			continue
+		}
+		out = append(out, *u)
+	}
+	return out
 }
 
 // unitFromPayload builds a minimal video Unit from a coded payload, used only

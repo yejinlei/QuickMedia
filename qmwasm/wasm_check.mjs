@@ -146,3 +146,60 @@ if (flv[0] !== 0x46 || flv[1] !== 0x4c || flv[2] !== 0x56) {
   throw new Error('remuxTS2FLV FLV header = ' + flv[0].toString(16) + ' ' + flv[1].toString(16) + ' ' + flv[2].toString(16));
 }
 console.log('PASS: remuxTS2FLV -> FLV header OK (' + flv.length + ' bytes, synthetic payload yields header-only)');
+
+// P3 transcode: muxTS/muxFLV pack encoder-style units into complete containers.
+// A VideoEncoder chunk is AVCC; muxTS converts to Annex-B for the TS byte
+// stream, muxFLV carries AVCC and must prepend an AVC setup tag (SPS/PPS).
+function buildAvccUnits() {
+  // SPS | PPS | IDR as an AVCC access unit (length-prefixed).
+  const nal = (bytes) => {
+    const out = new Uint8Array(4 + bytes.length);
+    out[0] = 0; out[1] = 0;
+    out[2] = (bytes.length >> 8) & 0xff;
+    out[3] = bytes.length & 0xff;
+    out.set(bytes, 4);
+    return out;
+  };
+  const sps = nal([0x67, 0x42, 0x00, 0x1E, 0xF0, 0x00, 0x00, 0x00, 0x40]);
+  const pps = nal([0x68, 0xCE, 0x0C, 0x44]);
+  const idr = nal([0x65, 0x88, 0x84, 0x00, 0x00, 0x30]);
+  const cat = (a, b, c) => {
+    const out = new Uint8Array(a.length + b.length + c.length);
+    out.set(a, 0); out.set(b, a.length); out.set(c, a.length + b.length);
+    return out;
+  };
+  const key = cat(sps, pps, idr);
+  const slice = nal([0x41, 0x9A, 0x00, 0x00, 0x30]);
+  return [
+    { codec: 'h264', kind: 'video', payload: key, pts: 0, dts: 0, key: true },
+    { codec: 'h264', kind: 'video', payload: slice, pts: 40, dts: 40, key: false },
+  ];
+}
+
+const units = buildAvccUnits();
+
+const mts = qm.muxTS(units);
+if (!mts || mts.length < 376) throw new Error('muxTS returned too small a stream');
+if (mts[0] !== 0x47) throw new Error('muxTS not starting with sync byte');
+// The first frame's PES payload must be Annex-B (SPS NAL 0x67 with 4-byte start code).
+const mtsStr = new TextDecoder().decode(mts);
+if (!mtsStr.includes('\x00\x00\x00\x01\x67')) {
+  throw new Error('muxTS payload not Annex-B (missing SPS start code)');
+}
+console.log('PASS: muxTS -> playable TS with PAT/PMT + Annex-B payload (' + mts.length + ' bytes)');
+
+const mflv = qm.muxFLV(units);
+if (!mflv || mflv.length < 13) throw new Error('muxFLV returned empty FLV');
+if (mflv[0] !== 0x46 || mflv[1] !== 0x4c || mflv[2] !== 0x56) {
+  throw new Error('muxFLV header = ' + mflv[0].toString(16) + ' ' + mflv[1].toString(16) + ' ' + mflv[2].toString(16));
+}
+// Tag 1 must be the AVC setup record: tag type 0x09 (video), then a tag header
+// (type + dataSize(3) + timestamp(3) + streamID(3) = 11 bytes), so the body
+// starts at offset 24 and carries the AVC sequence header (0x17 | packet type 0).
+if (mflv[13] !== 0x09) {
+  throw new Error('muxFLV first tag type = ' + mflv[13].toString(16) + ', want 0x09 (video)');
+}
+if (mflv[24] !== 0x17 || mflv[25] !== 0x00) {
+  throw new Error('muxFLV missing AVC setup tag: ' + mflv[24].toString(16) + ' ' + mflv[25].toString(16));
+}
+console.log('PASS: muxFLV -> FLV header + AVC setup tag (' + mflv.length + ' bytes)');

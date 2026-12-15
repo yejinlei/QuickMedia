@@ -286,6 +286,32 @@ node build_bundle.mjs   # -> docs/qmwasm_bundle.js</code></pre>
           <div class="qm-codecs" id="rxInfo"><span class="qm-codec">选择输入文件与目标容器，点击“转封装”。码流（H.264/AAC）原样保留。</span></div>
         </div>
 
+        <!-- 重转码（transcode）：用 WebCodecs VideoEncoder 重新编码 H.264，再封装为 TS/FLV。 -->
+        <div class="feat" style="padding:14px;margin-top:18px">
+          <div class="p-head" style="margin-bottom:8px">
+            <div class="p-title"><span class="p-dot"></span>重转码 · 重新编码 H.264（WebCodecs）</div>
+            <span class="p-status" id="tcStatus">待机</span>
+          </div>
+          <div class="qm-toolbar" style="position:static;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">
+            <div class="qm-field">
+              <label for="tcFile">输入文件</label>
+              <input id="tcFile" type="file" accept=".ts,.flv,.m2ts" />
+            </div>
+            <div class="qm-field">
+              <label for="tcTo">输出容器</label>
+              <select id="tcTo">
+                <option value="ts">TS（H.264）</option>
+                <option value="flv">FLV（H.264）</option>
+              </select>
+            </div>
+            <div class="qm-actions" style="align-items:flex-end">
+              <button class="btn btn-primary" style="padding:8px 16px;font-size:13px" onclick="tcRun()">⏺ 重转码</button>
+              <button class="btn btn-secondary" style="padding:8px 14px;font-size:13px" onclick="tcDownload()">⬇ 下载结果</button>
+            </div>
+          </div>
+          <div class="qm-codecs" id="tcInfo"><span class="qm-codec">选择输入文件与目标容器，点击“重转码”。用浏览器 VideoEncoder 解码→重编码→封装。</span></div>
+        </div>
+
       <!-- demoBase() reads these connection fields in server-source mode. They
            are hidden here: the qmwasm page is a single-purpose lab, but the P2
            fetch path still needs the same element ids. -->
@@ -1081,6 +1107,232 @@ async function demoProbeOrigin() {
       const a = document.createElement('a');
       a.href = url;
       a.download = rx.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    }
+
+    // ---- 重转码（transcode）：解码原始帧 → VideoEncoder 重编码 H.264 → 封装 TS/FLV。----
+    // The pipeline reuses the P2 demux + WebCodecs decoder to obtain raw
+    // VideoFrames, then re-encodes them with a VideoEncoder configured for H.264.
+    // Encoder chunks are AVCC (length-prefixed); muxTS converts to Annex-B for
+    // the TS byte stream, while muxFLV carries AVCC directly.
+    const tc = { bytes: null, name: null, units: [] };
+    function tcSetInfo(html, ok) {
+      const el = document.getElementById('tcInfo');
+      if (!el) return;
+      el.innerHTML = html;
+      el.className = 'qm-codecs' + (ok ? '' : '');
+    }
+    function tcStatus(text) {
+      const el = document.getElementById('tcStatus');
+      if (el) el.textContent = text;
+    }
+    async function tcRun() {
+      const fileEl = document.getElementById('tcFile');
+      const to = document.getElementById('tcTo').value;
+      const f = fileEl.files && fileEl.files[0];
+      if (!f) { tcSetInfo('<span class="qm-codec warn">请先选择输入文件</span>'); return; }
+      if (!('VideoEncoder' in window)) {
+        tcSetInfo('<span class="qm-codec warn">当前浏览器不支持 WebCodecs VideoEncoder</span>');
+        return;
+      }
+      tc.bytes = null;
+      tc.name = null;
+      tc.units = [];
+      tcStatus('解码中…');
+      tcSetInfo('<span class="qm-codec">读取 ' + f.name + '（' + (f.size / 1024).toFixed(1) + ' KB）…</span>');
+      const buf = await f.arrayBuffer();
+      const src = new Uint8Array(buf);
+      try { await p2EnsureWasm(); }
+      catch (e) {
+        tcStatus('失败');
+        tcSetInfo('<span class="qm-codec warn">' + escapeHTML(e.message) + '</span>');
+        return;
+      }
+      tcStatus('解复用…');
+      tcSetInfo('<span class="qm-codec">调用 qmWasm.parseTS/parseFLV…</span>');
+      // Demux the source into units, reusing the P2 pipeline.
+      let units;
+      try {
+        const parsed = window.qmWasm.parseTS(src);
+        if (parsed.error) {
+          const flv = window.qmWasm.parseFLV(src);
+          if (flv.error) throw new Error('parseTS: ' + parsed.error + '；parseFLV: ' + flv.error);
+          p2.demuxed = { mode: 'flv', tags: flv.tags, packets: 0, pes: flv.tags.length };
+        } else {
+          p2.demuxed = { mode: 'ts', pes: parsed.pes, packets: parsed.packets };
+        }
+        units = p2.collectVideoUnits();
+      } catch (e) {
+        tcStatus('失败');
+        tcSetInfo('<span class="qm-codec warn">解复用失败：' + escapeHTML(e.message) + '</span>');
+        return;
+      }
+      if (!units.length) {
+        tcStatus('失败');
+        tcSetInfo('<span class="qm-codec warn">未找到视频轨道（需要 H.264 视频）</span>');
+        return;
+      }
+
+      // Decode the original frames and re-encode them on the fly. WebCodecs
+      // VideoDecoder allocates frames from a finite pool: holding a decoded
+      // frame without close() blocks the decoder's output, so flush() stalls
+      // forever once the pool is exhausted. We therefore close every frame the
+      // moment the encoder consumes it rather than buffering them all.
+      tcStatus('解码中…');
+      tcSetInfo('<span class="qm-codec">解码 ' + units.length + ' 个视频单元…</span>');
+      const chunks = [];
+      const encError = { msg: null };
+      let encoder = null;
+      let encCfg = null;
+      const ensureEncoder = async (frame) => {
+        if (encoder) return;
+        encCfg = {
+          codec: 'avc1.42001f',
+          width: frame.displayWidth || frame.codedWidth,
+          height: frame.displayHeight || frame.codedHeight,
+          bitrate: 2_000_000,
+          framerate: 25,
+        };
+        const support = await VideoEncoder.isConfigSupported(encCfg);
+        if (!support.supported) {
+          throw new Error('VideoEncoder 不支持 H.264 配置（' + JSON.stringify(encCfg) + '）');
+        }
+        encoder = new VideoEncoder({
+          output: (chunk) => {
+            const data = new Uint8Array(chunk.byteLength);
+            chunk.copyTo(data);
+            chunks.push({
+              data,
+              key: chunk.type === 'key',
+              pts: chunk.timestamp,
+              dts: chunk.timestamp,
+            });
+          },
+          error: (e) => { encError.msg = e && e.message || String(e); },
+        });
+        encoder.configure(encCfg);
+      };
+      const decoderCallbacks = {
+        output: async (frame) => {
+          if (!frame) return;
+          try {
+            const firstFrame = !encoder;
+            await ensureEncoder(frame);
+            if (encoder && encoder.state === 'configured') {
+              // The first frame must be a key frame: a fresh encoder will not
+              // emit a key chunk otherwise, leaving the muxed stream without a
+              // decodable entry point.
+              encoder.encode(frame, { keyFrame: firstFrame });
+            }
+          } catch (e) {
+            encError.msg = e.message;
+          } finally {
+            try { frame.close(); } catch (_) {}
+          }
+        },
+        error: (e) => { encError.msg = '解码错误：' + (e && e.message || e); },
+      };
+      let dec;
+      try {
+        const made = await p2.makeDecoder(decoderCallbacks);
+        if (!made.decoder) throw new Error('VideoDecoder 配置失败');
+        dec = made.decoder;
+      } catch (e) {
+        tcStatus('失败');
+        tcSetInfo('<span class="qm-codec warn">' + escapeHTML(e.message) + '</span>');
+        return;
+      }
+      const avcc = !!(p2.demuxed.mode === 'flv');
+      let startFound = false, startDts = null, seq = 0;
+      const useClock = p2.demuxed.mode === 'ts' && units.some(u => u.pts > 0);
+      try {
+        for (const u of units) {
+          if (!startFound) {
+            if (!u.key) continue;
+            startFound = true;
+            startDts = u.dts;
+          }
+          let chunkData = u.data;
+          if (avcc && !u.avcc) chunkData = p2.annexBToAvcc(u.data);
+          const ts = useClock ? Math.max(0, (u.pts - startDts) * 1000 / 90000) : seq * 40;
+          seq++;
+          const chunk = new EncodedVideoChunk({
+            type: u.key ? 'key' : 'delta',
+            timestamp: ts,
+            duration: 40,
+            data: chunkData,
+          });
+          if (dec.state === 'closed') break;
+          dec.decode(chunk);
+        }
+        await dec.flush();
+        try { dec.close(); } catch (_) {}
+      } catch (e) {
+        tcStatus('失败');
+        tcSetInfo('<span class="qm-codec warn">解码失败：' + escapeHTML(encError.msg || e.message) + '</span>');
+        return;
+      }
+      if (encoder) {
+        try { await encoder.flush(); } catch (_) {}
+        try { encoder.close(); } catch (_) {}
+      }
+      if (encError.msg && !chunks.length) {
+        tcStatus('失败');
+        tcSetInfo('<span class="qm-codec warn">' + escapeHTML(encError.msg) + '</span>');
+        return;
+      }
+      if (!chunks.length) {
+        tcStatus('失败');
+        tcSetInfo('<span class="qm-codec warn">解码/编码产出 0 个 chunk</span>');
+        return;
+      }
+
+      // Build units for the muxer. muxTS expects Annex-B video payload; muxFLV
+      // carries the AVCC chunk directly. Timestamps must be strictly increasing
+      // and start at zero for a self-contained file.
+      let baseTs = chunks[0].pts;
+      const unitsOut = chunks.map(c => ({
+        codec: 'h264',
+        kind: 'video',
+        payload: to === 'ts' ? p2.avccToAnnexB(c.data) : c.data,
+        pts: c.pts - baseTs,
+        dts: c.dts - baseTs,
+        key: c.key,
+      }));
+
+      // Mux.
+      tcStatus('封装中…');
+      tcSetInfo('<span class="qm-codec">重编码 ' + chunks.length + ' 个 chunk，封装为 ' + to.toUpperCase() + '…</span>');
+      let outBytes;
+      try {
+        outBytes = to === 'ts' ? window.qmWasm.muxTS(unitsOut) : window.qmWasm.muxFLV(unitsOut);
+      } catch (e) {
+        tcStatus('失败');
+        tcSetInfo('<span class="qm-codec warn">封装异常：' + escapeHTML(e.message) + '</span>');
+        return;
+      }
+      if (!outBytes || !outBytes.length) {
+        tcStatus('失败');
+        tcSetInfo('<span class="qm-codec warn">封装输出为空</span>');
+        return;
+      }
+      tc.bytes = new Uint8Array(outBytes);
+      const ext = to === 'ts' ? '.ts' : '.flv';
+      const base = (f.name || 'media').replace(/\.(ts|flv|m2ts)$/i, '');
+      tc.name = base + '_re' + ext;
+      tcStatus('完成');
+      tcSetInfo('<span class="qm-codec">✓ 重转码完成：' + (tc.bytes.length / 1024).toFixed(1) + ' KB → ' + tc.name + '（' + chunks.length + ' 帧）。点击“下载结果”。</span>');
+    }
+    function tcDownload() {
+      if (!tc.bytes || !tc.name) { tcSetInfo('<span class="qm-codec warn">先重转码，再下载</span>'); return; }
+      const blob = new Blob([tc.bytes], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = tc.name;
       document.body.appendChild(a);
       a.click();
       a.remove();

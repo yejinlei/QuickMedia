@@ -81,8 +81,16 @@ func FLV2TS(flv []byte) []byte {
 	if err != nil {
 		return nil
 	}
-	writer := container.NewTSWriter(container.TSConfig{})
+	// The TS writer needs the stream type declared or the PMT points at a
+	// stream with no type; and it must emit PAT/PMT before the first PES or a
+	// receiver cannot discover the elementary stream at all.
+	writer := container.NewTSWriter(container.TSConfig{
+		StreamType: container.TSStreamTypeH264,
+	})
 	var out []byte
+	for _, pkt := range writer.PATPMT() {
+		out = append(out, pkt...)
+	}
 	for i, body := range bodies {
 		u := &stream.Unit{
 			PTS: time.UnixMilli(int64(headers[i].Timestamp)),
