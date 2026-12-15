@@ -6,7 +6,7 @@ package main
 import (
 	"fmt"
 	"os"
-	"path/filepath"
+	"path"
 )
 
 // Component describes one deployable unit that qm can install onto a host.
@@ -279,7 +279,7 @@ WantedBy=multi-user.target
 		Unit: func(ctx *ComponentContext) []byte {
 			// Grafana needs a homepath for its bundled conf/public trees, which
 			// is the directory the archive unpacks into.
-			home := filepath.Dir(filepath.Dir(ctx.BinPath))
+			home := path.Dir(path.Dir(ctx.BinPath))
 			return []byte(fmt.Sprintf(`[Unit]
 Description=Grafana
 After=network.target
@@ -385,7 +385,7 @@ func installComponentByID(cfg ConnConfig, id string, opts installOptions) error 
 	ctx := &ComponentContext{
 		Targets:    opts.targets,
 		BinPath:    c.BinPath,
-		InstallDir: filepath.Dir(c.BinPath),
+		InstallDir: path.Dir(c.BinPath),
 		ConfigDir:  defaultConfigDir(),
 		DataDir:    defaultDataDir(),
 		Port:       opts.port,
@@ -393,7 +393,7 @@ func installComponentByID(cfg ConnConfig, id string, opts installOptions) error 
 	}
 	if opts.installDir != "" {
 		ctx.InstallDir = opts.installDir
-		ctx.BinPath = filepath.Join(opts.installDir, filepath.Base(c.BinPath))
+		ctx.BinPath = path.Join(opts.installDir, path.Base(c.BinPath))
 	}
 	if opts.configDir != "" {
 		ctx.ConfigDir = opts.configDir
