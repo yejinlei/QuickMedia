@@ -88,56 +88,63 @@
     <h1>Web播放器 (qmwasm) — 各协议与多媒体实战 Demo</h1>
     <p class="lead">按支持的流协议与多媒体格式分别提供<strong>可直接点击播放的在线真实流 / 样本</strong>以及<strong>可直接复制的开发代码</strong>。</p>
 
-    <!-- 0. RTSP (H.264 & H.265 / HEVC) -->
+    <!-- 0. RTSP 专题 (H.264 & H.265 / HEVC) -->
     <section class="demo-card" style="border-color:rgba(56,189,248,0.45)">
       <div class="demo-head">
-        <h2>0. RTSP 摄像头接入 (H.264 &amp; H.265 / HEVC) — 经 QuickMedia 转 Web 播放</h2>
-        <span class="badge" id="st-rtsp">就绪（支持一键拉取真实 RTSP 或直接试播 H.264/HEVC 样本）</span>
+        <h2>0. RTSP 专题 (H.264 &amp; H.265 / HEVC) — 三种浏览器播放方案全覆盖</h2>
+        <span class="badge" id="st-rtsp">就绪（支持 FLV 封装 / TS 封装 / WS-RTSP 直解 RTP 包）</span>
       </div>
       <div class="split">
         <div>
           <div class="row">
             <input type="text" id="rtsp-qm" value="http://127.0.0.1:8080" placeholder="QuickMedia 服务地址 如 http://120.48.95.95:8080" />
-            <input type="text" id="rtsp-path" value="live/rtsp_cam" style="max-width:150px" placeholder="流路径" />
+            <input type="text" id="rtsp-path" value="live/rtsp_cam" style="max-width:140px" placeholder="流路径" />
+            <select id="rtsp-mode" style="background:#070b14;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 8px;font-size:12.5px">
+              <option value="flv">方式一：FLV 封装 (WS-FLV)</option>
+              <option value="ts">方式二：MPEG-TS 封装 (WS-TS)</option>
+            </select>
           </div>
           <div class="row">
             <input type="text" id="rtsp-url" value="rtsp://admin:pass@192.168.1.100:554/h264/ch1/main/av_stream" placeholder="摄像头 rtsp:// 地址 (支持 H.264 / H.265)" />
             <button onclick="playRTSPServer()">▶ 拉流并播放</button>
           </div>
           <div class="row">
-            <button onclick="playRTSPSample('h264')">▶ 离线试播 H.264 (qmwasm + WebCodecs)</button>
-            <button onclick="playRTSPSample('h265')">▶ 离线试播 H.265/HEVC (qmwasm + WebCodecs)</button>
+            <button onclick="playRTSPSample('h264')">▶ 试播 H.264 (qmwasm+WebCodecs)</button>
+            <button onclick="playRTSPSample('h265')">▶ 试播 H.265/HEVC (qmwasm+WebCodecs)</button>
+            <button onclick="testRTSPRTPDepack()">⚡ 测试 WS-RTSP 直接解 RTP 包</button>
             <button class="stop" onclick="stopRTSP()">■ 停止</button>
           </div>
           <video id="v-rtsp" controls playsinline muted style="display:none"></video>
           <canvas id="c-rtsp" width="640" height="360"></canvas>
-          <div class="hint">浏览器沙箱禁止直连 <code>rtsp://</code>：由 QuickMedia 零重编码拉流（<code>POST /api/v1/pulls</code>），再经 WS-FLV (含 Enhanced-FLV H.265) / <code>qmwasm</code> + WebCodecs 硬解渲染。</div>
+          <div class="hint">三种方案：① <strong>FLV 封装</strong>（WS-FLV / Enhanced-FLV H.265）；② <strong>TS 封装</strong>（WS-TS / HTTP-TS）；③ <strong>WS-RTSP 直传 RTP</strong>，由 <code>qmWasm.depacketizeRTP('h264'|'h265', rtpPkt)</code> 在浏览器内直接解包 RFC 6184 / RFC 7798 RTP！</div>
         </div>
-        <pre><code>// 第 1 步：通知 QuickMedia 拉取 RTSP 摄像头（支持 H.264 &amp; H.265/HEVC）
+        <pre><code>// 通用第 1 步：QuickMedia 零重编码拉取 RTSP (H.264 / H.265)
 await fetch('http://127.0.0.1:8080/api/v1/pulls', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    path: 'live/rtsp_cam',
-    source: 'rtsp://admin:pass@192.168.1.100:554/h264/ch1/main/av_stream'
-  })
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ path: 'live/rtsp_cam', source: 'rtsp://.../stream' })
 });
 
-// 第 2 步（方式 A：H.264 走 WS-FLV 低延迟播放）
-const player = mpegts.createPlayer({
-  type: 'flv', isLive: true,
-  url: 'ws://127.0.0.1:8080/live/rtsp_cam.flv'
-});
-player.attachMediaElement(video); player.load(); player.play();
+// 方式一：FLV 封装播放 (WS-FLV / Enhanced-FLV H.265)
+const p1 = mpegts.createPlayer({ type: 'flv', isLive: true, url: 'ws://127.0.0.1:8080/live/rtsp_cam.flv' });
+p1.attachMediaElement(video); p1.load(); p1.play();
 
-// 第 2 步（方式 B：H.264 / H.265 走 qmwasm + WebCodecs 硬解）
-const info = qmWasm.probeCodec(rawAnnexBBytes);
-// H.264 -> avc1.42c01e | H.265 -> hvc1.1.6.L93.B0
-const dec = new VideoDecoder({
-  output: frame => { ctx.drawImage(frame, 0, 0); frame.close(); },
-  error: console.error
-});
-dec.configure({ codec: info.webcodecs, description: info.description });</code></pre>
+// 方式二：MPEG-TS 封装播放 (WS-TS / HTTP-TS)
+const p2 = mpegts.createPlayer({ type: 'mpegts', isLive: true, url: 'ws://127.0.0.1:8080/ts/live/rtsp_cam.ts' });
+p2.attachMediaElement(video); p2.load(); p2.play();
+
+// 方式三：WS-RTSP 直传 RTP -> qmwasm 浏览器内直接解 RTP 包 (H.264 &amp; H.265)
+ws.binaryType = 'arraybuffer';
+ws.onmessage = (e) => {
+  const pkt = qmWasm.depacketizeRTP('h265', new Uint8Array(e.data)); // 或 'h264'
+  // pkt = { codec, timestamp, seq, marker, payload (Annex-B NALs) }
+  if (pkt.marker) {
+    const info = qmWasm.probeCodec(auBytes); // 构造 avcC / hvcC
+    decoder.decode(new EncodedVideoChunk({
+      type: info.isKey ? 'key' : 'delta', timestamp: pkt.timestamp,
+      data: qmWasm.annexBToLengthPrefixed(auBytes)
+    }));
+  }
+};</code></pre>
       </div>
     </section>
 
@@ -448,10 +455,12 @@ const url = URL.createObjectURL(new Blob([flvBytes]));</code></pre>
         const v = document.getElementById('v-rtsp');
         const c = document.getElementById('c-rtsp');
         c.style.display = 'none'; v.style.display = 'block';
-        const wsUrl = qm.replace(/^http/, 'ws') + '/' + path + '.flv';
-        rtspFlvPlayer = mpegts.createPlayer({ type: 'flv', isLive: true, url: wsUrl });
+        const mode = document.getElementById('rtsp-mode').value;
+        const wsBase = qm.replace(/^http/, 'ws');
+        const wsUrl = mode === 'ts' ? `${wsBase}/ts/${path}.ts` : `${wsBase}/${path}.flv`;
+        rtspFlvPlayer = mpegts.createPlayer({ type: mode === 'ts' ? 'mpegts' : 'flv', isLive: true, url: wsUrl });
         rtspFlvPlayer.attachMediaElement(v); rtspFlvPlayer.load(); rtspFlvPlayer.play();
-        st.textContent = `已接入 RTSP → WS-FLV 播放中 (${path})`;
+        st.textContent = `已接入 RTSP → ${mode === 'ts' ? 'WS-TS' : 'WS-FLV'} 播放中 (${path})`;
       } catch (e) {
         st.textContent = '拉流失败：' + e.message + '（可点击下方离线 H.264 / H.265 样本试播）';
       }
@@ -484,6 +493,18 @@ const url = URL.createObjectURL(new Blob([flvBytes]));</code></pre>
         st.textContent = `✅ ${info.codec.toUpperCase()} 解码渲染成功 (${info.webcodecs}, ${info.nalCount} NALs)`;
       } catch (e) {
         st.textContent = '解码失败：' + e.message;
+      }
+    }
+    async function testRTSPRTPDepack() {
+      const st = document.getElementById('st-rtsp');
+      try {
+        await qmWasmReady();
+        // Construct a synthetic RFC 6184 H.264 Single-NAL RTP packet (12B RTP header + SPS NAL)
+        const rtp = new Uint8Array([0x80, 0xe0, 0x00, 0x01, 0x00, 0x01, 0x5f, 0x90, 0x12, 0x34, 0x56, 0x78, 0x67, 0x42, 0xc0, 0x1e]);
+        const res = window.qmWasm.depacketizeRTP('h264', rtp);
+        st.textContent = `✅ qmWasm.depacketizeRTP 验证通过：codec=${res.codec}, seq=${res.seq}, marker=${res.marker}, Annex-B=${res.payload.length}B`;
+      } catch (e) {
+        st.textContent = 'RTP 解包失败：' + e.message;
       }
     }
     let hlsInst = null, dashInst = null, flvInst = null, tsInst = null, whepPC = null, localInst = null, localURL = null;

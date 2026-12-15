@@ -33,7 +33,27 @@ func main() {
 var api = js.ValueOf(map[string]any{
 	// version returns the QuickMedia version this wasm was built against.
 	"version": js.FuncOf(func(this js.Value, args []js.Value) any {
-		return "qmwasm@0.2.0 (quickmedia@v1.0.0 H.264/H.265)"
+		return "qmwasm@0.3.0 (quickmedia@v1.1.0 H.264/H.265/RTP)"
+	}),
+	// depacketizeRTP unpacks an RFC 6184 (H.264) or RFC 7798 (H.265) RTP packet
+	// received over WebSocket (WS-RTSP) into Annex-B NAL unit bytes.
+	"depacketizeRTP": js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) < 2 {
+			return errObj("depacketizeRTP: usage (codec, Uint8Array)")
+		}
+		codec := args[0].String()
+		data, err := jsBytes(args[1])
+		if err != "" {
+			return errObj(err)
+		}
+		res := wasmexport.DepacketizeRTP(codec, data)
+		obj := js.Global().Get("Object").New()
+		obj.Set("codec", res.Codec)
+		obj.Set("timestamp", res.Timestamp)
+		obj.Set("seq", res.Seq)
+		obj.Set("marker", res.Marker)
+		obj.Set("payload", bytesToJS(res.Payload))
+		return obj
 	}),
 	// probeCodec inspects an H.264 or H.265 bitstream (Annex-B or AVCC/HVCC)
 	// and returns WebCodecs decoder config metadata:

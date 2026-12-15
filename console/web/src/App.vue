@@ -192,8 +192,9 @@
             <div class="card-head"><h3>🔗 新建持久拉流代理（RTSP / RTMP / SRT / RIST / UDP / GB28181）</h3></div>
             <div class="form-row">
               <input v-model="pullForm.path" placeholder="目标路径 如 live/cam1" />
-              <input v-model="pullForm.source" style="flex:2" placeholder="源地址 如 rtsp://... 或 gb28181://?deviceid=...&channel=..." />
-              <button class="btn primary" @click="addPull">创建拉流</button>
+              <input v-model="pullForm.source" style="flex:2" placeholder="源地址 如 rtsp://admin:pass@ip:554/stream 或 gb28181://..." />
+              <button class="btn primary" @click="addPull(false)">创建拉流</button>
+              <button class="btn ghost" @click="addPull(true)">▶ 创建并立即播放</button>
             </div>
             <table class="tbl" style="margin-top:14px">
               <thead><tr><th>路径</th><th>源地址</th><th>状态</th><th>操作</th></tr></thead>
@@ -203,7 +204,10 @@
                   <td><code>{{ p.path }}</code></td>
                   <td><code>{{ p.source }}</code></td>
                   <td><span class="tag ok">{{ p.state || 'running' }}</span></td>
-                  <td><button class="btn danger small" @click="delPull(p.path)">停止并删除</button></td>
+                  <td class="ops">
+                    <button class="btn primary small" @click="jumpAndPlay(p.path)">▶ 播放</button>
+                    <button class="btn danger small" @click="delPull(p.path)">停止并删除</button>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -554,11 +558,21 @@ async function startRecord(path: string) {
   notify(`已开始为 ${path} 录制 30 秒 MP4`)
 }
 
-async function addPull() {
+async function addPull(andPlay = false) {
   if (!pullForm.value.path || !pullForm.value.source) return notify('请填写路径与源地址', 'err')
   await nodeProxy(selectedNodeId.value, '/api/v1/pulls', { method: 'POST', body: JSON.stringify(pullForm.value) })
   notify('拉流代理已创建')
+  if (andPlay) {
+    await jumpAndPlay(pullForm.value.path)
+  } else {
+    await refreshCurrentTab()
+  }
+}
+async function jumpAndPlay(streamPath: string) {
+  activeTab.value = 'streams'
   await refreshCurrentTab()
+  await nextTick()
+  await playOnWall(streamPath)
 }
 async function delPull(path: string) {
   await nodeProxy(selectedNodeId.value, `/api/v1/pulls/${encodeURIComponent(path)}`, { method: 'DELETE' })
