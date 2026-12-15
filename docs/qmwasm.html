@@ -19,10 +19,15 @@
     .nav { max-width: 1180px; margin: 0 auto; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
     .brand { font-weight: 800; font-size: 18px; color: #fff; text-decoration: none; }
     .brand span { color: var(--accent); }
-    .links { display: flex; gap: 10px; }
-    .links a { color: var(--muted); text-decoration: none; font-size: 14px; padding: 7px 13px; border-radius: 8px; border: 1px solid transparent; }
-    .links a:hover { color: #fff; background: rgba(255,255,255,0.06); }
+    .links { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .links a, .links button.drop-btn { color: var(--muted); text-decoration: none; font-size: 14px; padding: 7px 13px; border-radius: 8px; border: 1px solid transparent; background: transparent; cursor: pointer; font-weight: 500; }
+    .links a:hover, .links button.drop-btn:hover { color: #fff; background: rgba(255,255,255,0.06); }
     .links a.active { color: var(--accent); background: rgba(56,189,248,0.12); border-color: rgba(56,189,248,0.35); }
+    .nav-drop { position: relative; display: inline-block; }
+    .nav-drop-menu { display: none; position: absolute; top: 100%; left: 0; min-width: 190px; background: #0f172a; border: 1px solid var(--border); border-radius: 10px; padding: 6px; box-shadow: 0 12px 32px rgba(0,0,0,0.45); z-index: 99; }
+    .nav-drop:hover .nav-drop-menu, .nav-drop:focus-within .nav-drop-menu { display: flex; flex-direction: column; gap: 4px; }
+    .nav-drop-menu a { display: block; padding: 8px 12px; border-radius: 6px; font-size: 13.5px; color: var(--text); text-decoration: none; }
+    .nav-drop-menu a:hover { background: rgba(56,189,248,0.14); color: var(--accent); }
     main { max-width: 1180px; margin: 0 auto; padding: 28px 24px 72px; }
     h1 { font-size: 28px; color: #fff; margin-bottom: 8px; }
     .lead { color: var(--muted); font-size: 14.5px; margin-bottom: 24px; }
@@ -48,7 +53,15 @@
     <div class="nav">
       <a class="brand" href="./index.html">Quick<span>Media</span> · Web播放器 (qmwasm)</a>
       <div class="links">
-        <a href="./index.html">← 返回主页</a>
+        <a href="./index.html">主页</a>
+        <div class="nav-drop">
+          <button type="button" class="drop-btn" style="border-color:var(--border);color:var(--text)">📡 媒体服务器(QuickMedia) ▾</button>
+          <div class="nav-drop-menu">
+            <a href="./index.html#demo">🎬 播放 Demo &amp; 推流</a>
+            <a href="./index.html#user">📖 用户手册</a>
+            <a href="./index.html#arch">📐 架构手册</a>
+          </div>
+        </div>
         <a href="./qmwasm-arch.html">📐 架构手册</a>
         <a class="active" href="./qmwasm.html">🧪 Demo页</a>
       </div>

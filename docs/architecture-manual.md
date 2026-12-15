@@ -20,6 +20,74 @@ QuickMedia 的架构可以用两套互补的视角理解：
 - **4+1 视图**：分别从逻辑、进程、开发、物理和关键场景描述系统，回答“系统由什么组成、如何运行、如何组织代码、部署在哪里、如何完成一次业务”。
 - **协议全景**：从接入、统一媒体内核、分发和运维治理四个区域展示多媒体能力，并区分“主程序已装配”与“可复用协议组件/最小实现”。
 
+### 2.0 支持的协议与多媒体能力思维导图
+
+```mermaid
+mindmap
+  root((QuickMedia<br/>流媒体服务器))
+    推流与拉流接入 Ingest
+      RTSP / RTSPS
+        TCP / UDP 推流
+        原生 RTSP 拉流
+      RTMP / RTMPS
+        标准 FLV 推拉流
+        Enhanced-RTMP H.265/AV1
+      WebRTC WHIP
+        浏览器/OBS 超低延迟推流
+      SRT
+        Listener / Caller
+        StreamID 鉴权与弱网 ARQ
+      RIST
+        TR-06-1 NACK 重传
+      MPEG-TS / Raw RTP
+        UDP 单播 / 组播接入
+        TS 零解封装透传
+      GB/T 28181
+        SIP REGISTER / INVITE
+        PS/RTP 设备接入
+      集群与持久拉流
+        Peer Mesh 级联回源
+        API 持久拉流任务
+    分发与播放 Egress
+      Web 超低延迟
+        WebRTC WHEP
+        MoQ / QUIC GOP 对象流
+      HTTP / WS 流式直播
+        HTTP-FLV / WS-FLV
+        HTTP-TS / WS-TS
+        HTTP-fMP4
+      自适应切片直播
+        HLS / LL-HLS
+        MPEG-DASH CMAF
+      原生协议分发
+        RTSP / RTMP / SRT
+      录像点播与抽帧
+        标准 MP4 录制与 Range VOD
+        KeyTap 实时 JPEG 截图
+        零重编码场景切分
+    编解码与封装 L2
+      视频编码
+        H.264 AVC
+        H.265 HEVC
+        AV1
+      音频编码
+        AAC
+        Opus
+        G.711 PCMA / PCMU
+      容器与比特流
+        Annex-B / AVCC / HVCC
+        FLV / Enhanced-FLV
+        MPEG-TS / fMP4 / MP4
+    浏览器与运维生态
+      Web播放器 qmwasm
+        Go WASM 解复用与转封装
+        MSE / WebCodecs 渲染
+      安全与可观测
+        热重载 IP/CIDR + Token
+        Prometheus + Grafana
+        内嵌 Web 控制台 /ui/
+```
+
 ### 2.1 开发视图：分层架构与模块边界
 
 ```mermaid

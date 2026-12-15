@@ -290,9 +290,14 @@
       </a>
       <nav class="menu">
         <button id="nav-home" class="active" onclick="showView('home')">主页</button>
-        <button id="nav-demo" onclick="showView('demo')">🎬 播放 Demo &amp; 推流</button>
-        <button id="nav-user" onclick="showView('user')">用户手册</button>
-        <button id="nav-arch" onclick="showView('arch')">架构手册</button>
+        <div class="nav-drop">
+          <button id="nav-server" type="button" style="border-color:var(--border);color:var(--text)">📡 媒体服务器(QuickMedia) ▾</button>
+          <div class="nav-drop-menu">
+            <a id="nav-demo" href="#demo" onclick="showView('demo');return false;">🎬 播放 Demo &amp; 推流</a>
+            <a id="nav-user" href="#user" onclick="showView('user');return false;">📖 用户手册</a>
+            <a id="nav-arch" href="#arch" onclick="showView('arch');return false;">📐 架构手册</a>
+          </div>
+        </div>
         <div class="nav-drop">
           <button type="button" style="border-color:var(--border);color:var(--text)">🎬 Web播放器(qmwasm) ▾</button>
           <div class="nav-drop-menu">
@@ -642,7 +647,11 @@ go build -o quickmedia ./cmd/quickmedia
           <video id="dv-local" controls playsinline style="width:100%;max-height:320px;background:#000;border-radius:8px"></video>
         </div>
 
-        <h2 style="font-size:18px;color:var(--accent);margin-bottom:12px">📡 如何推各种流（自动根据上方地址生成）</h2>
+        <h2 style="font-size:18px;color:var(--accent);margin-bottom:12px">💻 各协议前端播放开发示例（qmwasm vs 第三方 JS 库）</h2>
+        <p style="font-size:13px;color:var(--muted);margin-bottom:14px">以下示例均根据上方 <code>Host / Port / 流路径</code> 自动生成，覆盖所有 Web 播放协议，并同时提供 <strong>qmwasm（Go WASM + WebCodecs）</strong> 与 <strong>主流第三方 JS 库</strong> 两种接入代码（在线可运行体验请见 <a href="./qmwasm.html" style="color:var(--accent)">Web播放器 Demo 页 ↗</a>）。</p>
+        <div id="playCodeBox" style="margin-bottom:28px"></div>
+
+        <h2 style="font-size:18px;color:var(--accent);margin-bottom:12px">📡 全协议推流 / 拉流 / 录像与截图示例（自动根据上方地址生成）</h2>
         <div class="doc" id="pushCmdsBox"></div>
       </div>
     </section>
@@ -668,9 +677,13 @@ go build -o quickmedia ./cmd/quickmedia
     };
 
     async function showView(view) {
-      document.querySelectorAll('.menu button').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.menu button, .nav-drop-menu a').forEach(b => b.classList.remove('active'));
       const activeBtn = document.getElementById('nav-' + view);
       if (activeBtn) activeBtn.classList.add('active');
+      if (view === 'demo' || view === 'user' || view === 'arch') {
+        const srvBtn = document.getElementById('nav-server');
+        if (srvBtn) srvBtn.classList.add('active');
+      }
 
       const homeEl = document.getElementById('homeView');
       const demoEl = document.getElementById('demoView');
@@ -1247,30 +1260,197 @@ go build -o quickmedia ./cmd/quickmedia
 
 
     function updatePushCmds() {
-      const { h, port, p } = demoBase();
+      const { h, port, p, http, ws } = demoBase();
       const host = h || '127.0.0.1';
+      const pathURL = p.split('/').map(encodeURIComponent).join('/');
+      const enc = encodeURIComponent(p);
+
+      const playBox = document.getElementById('playCodeBox');
+      if (playBox) {
+        const pair = (title, tag, wasmCode, libTitle, libCode) => `
+          <div class="feat" style="padding:16px;margin-bottom:14px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+              <strong style="color:#fff;font-size:15px">${title}</strong>
+              <span class="qm-codec">${tag}</span>
+            </div>
+            <div class="scale-cols" style="margin:0;gap:12px">
+              <div class="scale-card" style="padding:12px">
+                <div style="font-size:12.5px;font-weight:700;color:var(--accent);margin-bottom:6px">① 使用 qmwasm（Go WASM 解复用 / 探测）</div>
+                <pre style="margin:0;font-size:11.5px;max-height:220px"><code>${escapeHTML(wasmCode)}</code></pre>
+              </div>
+              <div class="scale-card" style="padding:12px">
+                <div style="font-size:12.5px;font-weight:700;color:var(--green);margin-bottom:6px">② 使用第三方 JS 库（${libTitle}）</div>
+                <pre style="margin:0;font-size:11.5px;max-height:220px"><code>${escapeHTML(libCode)}</code></pre>
+              </div>
+            </div>
+          </div>`;
+
+        playBox.innerHTML =
+          pair(
+            '1. HTTP-FLV / WS-FLV 直播播放',
+            '低延迟 · H.264 / Enhanced-FLV H.265',
+            `// 引入 ./qmwasm_bundle.js 后调用
+await qmWasm.ready();
+const res = await fetch('${http}/${pathURL}.flv');
+const buf = new Uint8Array(await res.arrayBuffer());
+// 使用 QuickMedia 同源 FLV 解复用器提取音视频帧
+const tags = qmWasm.parseFLV(buf);
+// 可选：无损转封装为 MPEG-TS 或送 WebCodecs 解码
+const tsBytes = qmWasm.packTS(tags);`,
+            'mpegts.js + MSE',
+            `const player = mpegts.createPlayer({
+  type: 'flv',
+  isLive: true,
+  url: '${ws}/${pathURL}.flv' // 或 '${http}/${pathURL}.flv'
+});
+player.attachMediaElement(document.querySelector('video'));
+player.load();
+player.play();`
+          ) +
+          pair(
+            '2. HTTP-TS / WS-TS 直播播放',
+            '低延迟 · MPEG-TS 广播流',
+            `await qmWasm.ready();
+const res = await fetch('${http}/ts/${pathURL}.ts');
+const tsBuf = new Uint8Array(await res.arrayBuffer());
+// Go WASM 解复用 TS -> 提取 PAT/PMT/PES 单元
+const units = qmWasm.parseTS(tsBuf);
+// 探测 H.264/H.265 参数集并送入 WebCodecs VideoDecoder
+const info = qmWasm.probeCodec(units[0].data);`,
+            'mpegts.js + MSE',
+            `const player = mpegts.createPlayer({
+  type: 'mpegts',
+  isLive: true,
+  url: '${http}/ts/${pathURL}.ts' // 或 '${ws}/ts/${pathURL}.ts'
+});
+player.attachMediaElement(document.querySelector('video'));
+player.load();
+player.play();`
+          ) +
+          pair(
+            '3. HLS / LL-HLS 自适应直播播放',
+            '高兼容 · TS / fMP4 CMAF',
+            `// 解析 m3u8 获取 .ts 分片后，用 qmwasm 直接解复用
+await qmWasm.ready();
+const seg = new Uint8Array(await (await fetch(tsSegmentUrl)).arrayBuffer());
+const units = qmWasm.parseTS(seg);
+// 也可通过 qmWasm.packFLV(units) 转为 FLV 供导出或二级分析`,
+            'hls.js / Safari 原生',
+            `const video = document.querySelector('video');
+const url = '${http}/live/${pathURL}/index.m3u8';
+if (Hls.isSupported()) {
+  const hls = new Hls({ lowLatencyMode: true });
+  hls.loadSource(url);
+  hls.attachMedia(video);
+} else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+  video.src = url;
+}`
+          ) +
+          pair(
+            '4. MPEG-DASH / HTTP-fMP4 播放',
+            'CMAF · 支持 H.264 / H.265 / AV1',
+            `// 使用 qmwasm 探测 H.264/H.265 裸流并生成 avcC/hvcC 描述头
+await qmWasm.ready();
+const info = qmWasm.probeCodec(rawAnnexBBytes);
+// info.webcodecs 如 "hvc1.1.6.L93.B0"，可直接用于
+// MediaSource.isTypeSupported / VideoDecoder.configure`,
+            'dash.js + MSE',
+            `const url = '${http}/dash/${pathURL}/manifest.mpd';
+const player = dashjs.MediaPlayer().create();
+player.initialize(document.querySelector('video'), url, true);`
+          ) +
+          pair(
+            '5. WebRTC (WHEP 极低延迟播放)',
+            '毫秒级延迟 · H.264 / H.265 / Opus',
+            `// WebRTC 渲染由浏览器原生 RTCPeerConnection 承担；
+// 可结合 qmwasm 对旁路录像/抓包裸流做离线探测与封装：
+await qmWasm.ready();
+const meta = qmWasm.probeCodec(capturedH264OrH265);
+console.log(meta.codec, meta.webcodecs, meta.isKey);`,
+            '原生 WebRTC API（零第三方依赖）',
+            `const pc = new RTCPeerConnection();
+pc.addTransceiver('video', { direction: 'recvonly' });
+pc.addTransceiver('audio', { direction: 'recvonly' });
+pc.ontrack = (e) => { document.querySelector('video').srcObject = e.streams[0]; };
+const offer = await pc.createOffer();
+await pc.setLocalDescription(offer);
+const r = await fetch('${http}/whep?path=${enc}', {
+  method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: offer.sdp
+});
+await pc.setRemoteDescription({ type: 'answer', sdp: await r.text() });`
+          ) +
+          pair(
+            '6. MoQ (/moq) · MP4 点播 (/vod/) · 实时截图 (/api/v1/snap)',
+            '下一代 QUIC 对象流 & 点播/抽帧',
+            `// 拉取 MoQ GOP 对象流或本地/远端裸流，用 qmwasm 解析
+await qmWasm.ready();
+const res = await fetch('${http}/moq?path=${enc}');
+const chunk = new Uint8Array(await res.arrayBuffer());
+const probe = qmWasm.probeCodec(chunk);`,
+            '原生 HTML5 <video> / <img>',
+            `// 1) MP4 录像点播（支持 Range Seek 拖拽）
+video.src = '${http}/vod/your_record.mp4';
+
+// 2) 实时关键帧 JPEG 截图（KeyTap 旁路，零阻塞）
+img.src = '${http}/api/v1/snap?path=${enc}&t=' + Date.now();`
+          );
+      }
+
       document.getElementById('pushCmdsBox').innerHTML = `
-        <p><strong>1. SRT 广电弱网推流（推荐公网/弱网；默认 UDP 9000）：</strong></p>
-        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
+        <p><strong>1. SRT 广电弱网推流 &amp; 拉流（默认 UDP 9000）：</strong></p>
+        <pre><code># 推流
+ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
   -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \\
-  -f mpegts "srt://${host}:9000?streamid=publish:${p}&amp;latency=120000"</code></pre>
-        <p><strong>2. RTSP 推流（TCP 传输；默认 8554）：</strong></p>
-        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
+  -f mpegts "srt://${host}:9000?streamid=publish:${p}&amp;latency=120000"
+# 拉流播放（ffplay / VLC）
+ffplay "srt://${host}:9000?streamid=read:${p}&amp;latency=120000"</code></pre>
+        <p><strong>2. RTSP / RTSPS 推流 &amp; 拉流（默认 TCP 8554）：</strong></p>
+        <pre><code># 推流
+ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
   -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \\
-  -f rtsp -rtsp_transport tcp rtsp://${host}:8554/${p}</code></pre>
-        <p><strong>3. RTMP 推流（OBS / FFmpeg 通用；默认 1935）：</strong></p>
-        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
+  -f rtsp -rtsp_transport tcp rtsp://${host}:8554/${p}
+# 拉流播放
+ffplay -rtsp_transport tcp rtsp://${host}:8554/${p}</code></pre>
+        <p><strong>3. RTMP / RTMPS &amp; Enhanced-RTMP (H.265/AV1) 推拉流（默认 1935）：</strong></p>
+        <pre><code># H.264 标准 RTMP 推流
+ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
   -c:v libx264 -preset ultrafast -tune zerolatency -g 25 -c:a aac \\
+  -f flv rtmp://${host}:1935/${p}
+# Enhanced-RTMP H.265 推流（FFmpeg 6.1+）
+ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -pix_fmt yuv420p \\
+  -c:v libx265 -preset ultrafast -x265-params keyint=25:min-keyint=25 \\
   -f flv rtmp://${host}:1935/${p}</code></pre>
-        <p><strong>4. WebRTC WHIP 推流（OBS 30+ / 浏览器；HTTPS 或 localhost 才能取摄像头）：</strong></p>
-        <pre><code>WHIP Server URL: ${location.protocol}//${host}:${port}/whip?path=${p}</code></pre>
-        <p><strong>4b. H.265 (HEVC) 推流：</strong>WebRTC WHIP 直接接受 H.265；HLS 侧需服务端以 <code>-fmp4hls</code> 或 <code>-llhls</code> 启动（MPEG-TS 变体仅 H.264）。示例（RTSP 推 + 服务端 <code>-fmp4hls</code>）：</p>
-        <pre><code>ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100 \\
+        <p><strong>4. WebRTC WHIP 推流（OBS 30+ / 浏览器）与 H.265 推流：</strong></p>
+        <pre><code># OBS / 浏览器 WHIP 推流地址
+WHIP Server URL: ${http}/whip?path=${enc}
+
+# RTSP H.265 推流（HLS 侧需服务端以 -fmp4hls 或 -llhls 启动）
+ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -pix_fmt yuv420p -f lavfi -i sine=frequency=440:sample_rate=44100 \\
   -c:v libx265 -preset ultrafast -x265-params keyint=25:min-keyint=25 -c:a aac \\
   -f rtsp -rtsp_transport tcp rtsp://${host}:8554/${p}</code></pre>
-        <p><strong>5. 本地文件循环推成 H.264 + AAC（替换 input.mp4）：</strong></p>
-        <pre><code>ffmpeg -re -stream_loop -1 -i input.mp4 -c:v libx264 -g 50 -c:a aac \\
-  -f rtsp -rtsp_transport tcp rtsp://${host}:8554/${p}</code></pre>
+        <p><strong>5. RIST (TR-06-1) 弱网推流 &amp; MPEG-TS UDP 单播/组播推流：</strong></p>
+        <pre><code># RIST 推流（需服务端开启 -rist）
+ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -c:v libx264 -preset ultrafast -g 25 \\
+  -f mpegts "rist://${host}:1968?cname=${p}"
+
+# MPEG-TS UDP 推流（需服务端开启 -tsudp :5000）
+ffmpeg -re -f lavfi -i testsrc=size=1280x720:rate=25 -c:v libx264 -preset ultrafast -g 25 \\
+  -f mpegts "udp://${host}:5000?pkt_size=1316"</code></pre>
+        <p><strong>6. GB/T 28181 国标设备接入 &amp; 持久拉流 API（<code>POST /api/v1/pulls</code>）：</strong></p>
+        <pre><code># 服务端启动 GB/T 28181 SIP 监听（默认 UDP 5060）后，可通过 API 主动拉取国标或任意远端源：
+curl -X POST "${http}/api/v1/pulls" -H "Content-Type: application/json" \\
+  -d '{"path":"${p}","source":"gb28181://?deviceid=34020000001320000001&amp;channel=34020000001320000001"}'
+
+# 或从外部 RTSP / RTMP / SRT / RIST / WebRTC / MoQ 持久拉流：
+curl -X POST "${http}/api/v1/pulls" -H "Content-Type: application/json" \\
+  -d '{"path":"${p}","source":"rtsp://origin.example.com:554/stream1"}'</code></pre>
+        <p><strong>7. 本地文件循环推流 &amp; 录像 / 实时截图 API：</strong></p>
+        <pre><code># 本地文件循环推流
+ffmpeg -re -stream_loop -1 -i input.mp4 -c:v libx264 -g 50 -c:a aac -f rtsp -rtsp_transport tcp rtsp://${host}:8554/${p}
+
+# 启动 30 秒 MP4 录像 &amp; 获取当前关键帧 JPEG 截图
+curl -X POST "${http}/api/v1/recordings/start?path=${enc}&amp;duration=30s"
+curl -o snap.jpg "${http}/api/v1/snap?path=${enc}"</code></pre>
       `;
     }
 
