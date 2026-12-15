@@ -271,6 +271,12 @@
     pre::-webkit-scrollbar { height: 6px; width: 6px; }
     pre::-webkit-scrollbar-track { background: transparent; }
     pre::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.28); border-radius: 999px; }
+  
+    .nav-wrap, .nav { max-width: 1360px !important; flex-wrap: nowrap !important; gap: 12px !important; }
+    .menu, .links { flex-wrap: nowrap !important; gap: 6px !important; white-space: nowrap; }
+    .menu a, .menu button, .links a, .links button { padding: 6px 10px !important; font-size: 13px !important; white-space: nowrap; }
+    .logo, .brand { white-space: nowrap; flex-shrink: 0; }
+    @media (max-width: 1020px) { .nav-wrap, .nav, .menu, .links { flex-wrap: wrap !important; } }
   </style>
 </head>
 <body>
