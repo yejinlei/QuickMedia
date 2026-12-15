@@ -83,6 +83,15 @@
       border-color: rgba(56,189,248,0.35);
     }
     .menu a.gh { border-color: var(--border); color: var(--text); }
+    .nav-drop { position: relative; display: inline-block; }
+    .nav-drop-menu {
+      display: none; position: absolute; top: 100%; left: 0; min-width: 180px;
+      background: #0f172a; border: 1px solid var(--border); border-radius: 10px;
+      padding: 6px; box-shadow: 0 12px 32px rgba(0,0,0,0.45); z-index: 99;
+    }
+    .nav-drop:hover .nav-drop-menu, .nav-drop:focus-within .nav-drop-menu { display: flex; flex-direction: column; gap: 4px; }
+    .nav-drop-menu a { display: block; padding: 8px 12px; border-radius: 6px; font-size: 13.5px; color: var(--text); text-decoration: none; }
+    .nav-drop-menu a:hover { background: rgba(56,189,248,0.14); color: var(--accent); }
 
     /* Home Landing */
     .container { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
@@ -284,7 +293,13 @@
         <button id="nav-demo" onclick="showView('demo')">🎬 播放 Demo &amp; 推流</button>
         <button id="nav-user" onclick="showView('user')">用户手册</button>
         <button id="nav-arch" onclick="showView('arch')">架构手册</button>
-        <a class="gh" href="./qmwasm.html">🧩 qmwasm</a>
+        <div class="nav-drop">
+          <button type="button" style="border-color:var(--border);color:var(--text)">🎬 Web播放器(qmwasm) ▾</button>
+          <div class="nav-drop-menu">
+            <a href="./qmwasm-arch.html">📐 架构手册</a>
+            <a href="./qmwasm.html">🧪 Demo页</a>
+          </div>
+        </div>
         <a class="gh" href="https://github.com/yejinlei/QuickMedia" target="_blank">GitHub ↗</a>
       </nav>
     </div>
@@ -316,7 +331,7 @@
            page so the landing page stays a light overview. -->
       <div class="feat" style="margin-bottom:64px;border-color:rgba(56,189,248,0.35)">
         <div class="feat-icon">🧩</div>
-        <h3>qmwasm — 浏览器内解复用与渲染</h3>
+        <h3>Web播放器 (qmwasm) — 浏览器内解复用、转封装与渲染</h3>
         <p>
           QuickMedia 容器解析层编译成 <b>Go js/wasm</b> 模块，让浏览器<b>不依赖第三方解复用库</b>就能读懂 MPEG-TS / FLV：PES 重组、PTS/DTS 与流类型提取、PMT/PAT 解析，并可反向封装。同页提供<b>双轨渲染实验室</b>（mpegts.js 基准 + WebCodecs 解复用），流源支持服务流与本地文件。
         </p>

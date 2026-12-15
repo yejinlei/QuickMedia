@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Web播放器 (qmwasm) — 架构手册 · QuickMedia</title>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <style>
+    :root {
+      --bg: #070b14; --card: rgba(30,41,59,0.72); --border: rgba(148,163,184,0.18);
+      --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --accent2: #818cf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif; background: var(--bg); color: var(--text); line-height: 1.75; }
+    header { position: sticky; top: 0; z-index: 50; backdrop-filter: blur(14px); background: rgba(7,11,20,0.82); border-bottom: 1px solid var(--border); }
+    .nav { max-width: 1160px; margin: 0 auto; padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .brand { font-weight: 800; font-size: 18px; color: #fff; text-decoration: none; }
+    .brand span { color: var(--accent); }
+    .links { display: flex; gap: 10px; align-items: center; }
+    .links a { color: var(--muted); text-decoration: none; font-size: 14px; padding: 7px 13px; border-radius: 8px; border: 1px solid transparent; }
+    .links a:hover { color: #fff; background: rgba(255,255,255,0.06); }
+    .links a.active { color: var(--accent); background: rgba(56,189,248,0.12); border-color: rgba(56,189,248,0.35); }
+    main { max-width: 1120px; margin: 0 auto; padding: 36px 24px 72px; }
+    h1 { font-size: 30px; color: #fff; margin-bottom: 10px; }
+    .lead { color: var(--muted); font-size: 15px; margin-bottom: 28px; }
+    section { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 26px 28px; margin-bottom: 24px; }
+    h2 { font-size: 20px; color: var(--accent); margin-bottom: 14px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+    h3 { font-size: 15.5px; color: #f8fafc; margin: 18px 0 8px; }
+    p { margin: 8px 0; font-size: 14.2px; }
+    ul { margin: 8px 0 8px 20px; font-size: 14px; }
+    table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13.5px; }
+    th, td { border: 1px solid var(--border); padding: 9px 12px; text-align: left; }
+    th { background: rgba(15,23,42,0.9); color: #f8fafc; }
+    code { background: #0f172a; padding: 2px 6px; border-radius: 4px; color: #7dd3fc; font-size: 13px; font-family: ui-monospace, Consolas, monospace; }
+    pre { background: #070b14; border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; overflow-x: auto; margin: 12px 0; font-size: 13px; color: #cbd5e1; }
+    pre code { background: transparent; padding: 0; color: inherit; }
+    .mermaid { background: #070b14; border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin: 14px 0; text-align: center; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav">
+      <a class="brand" href="./index.html">Quick<span>Media</span> · Web播放器 (qmwasm)</a>
+      <div class="links">
+        <a href="./index.html">← 返回主页</a>
+        <a class="active" href="./qmwasm-arch.html">📐 架构手册</a>
+        <a href="./qmwasm.html">🧪 Demo页</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <h1>Web播放器 (qmwasm) 架构手册</h1>
+    <p class="lead">基于 Go WebAssembly + WebCodecs + MSE 的浏览器端全栈媒体处理与播放引擎：输入协议全景、4+1 架构视图、QuickMedia 内核复用边界与 WASM 编译原理。</p>
+
+    <section>
+      <h2>1. 协议接入、核心处理与输出渲染全景图</h2>
+      <div class="mermaid">
+flowchart LR
+    subgraph IN["多协议与本地媒体输入"]
+      I1["WebRTC (WHEP)"]
+      I2["WS-FLV / HTTP-FLV"]
+      I3["WS-TS / HTTP-TS"]
+      I4["HLS / LL-HLS / DASH"]
+      I5["MoQ (/moq 对象流)"]
+      I6["本地文件 (MP4/WebM/MKV/FLV/TS)"]
+      I7["本地裸流 (.h264 / .h265)"]
+    end
+
+    IN_GATE["前端接入与探测层<br/>(Fetch / WS / File API)"]
+    CORE["qmwasm 核心 (Go WASM)<br/>parseTS · parseFLV · probeCodec<br/>muxTS · muxFLV · AnnexB↔AVCC/HVCC"]
+    OUT_GATE["浏览器输出与渲染层"]
+
+    subgraph OUT["渲染与导出方式"]
+      O1["WebCodecs VideoDecoder → Canvas 2D/WebGL"]
+      O2["WebCodecs AudioDecoder → WebAudio PCM"]
+      O3["MSE (mpegts.js / hls.js) → &lt;video&gt;"]
+      O4["Blob URL → 原生 &lt;video&gt;"]
+      O5["前端重转码 (VideoEncoder) → TS/FLV 下载"]
+    end
+
+    I1 & I2 & I3 & I4 & I5 & I6 & I7 --> IN_GATE --> CORE --> OUT_GATE
+    OUT_GATE --> O1 & O2 & O3 & O4 & O5
+      </div>
+    </section>
+
+    <section>
+      <h2>2. 支持的协议、多媒体格式（编解码）与输出渲染方式</h2>
+      <table>
+        <thead>
+          <tr><th>维度</th><th>已支持列表</th><th>核心机制</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>流协议接入</strong></td>
+            <td>WebRTC (WHEP)、WS-FLV、HTTP-FLV、WS-TS、HTTP-TS、HTTP-fMP4、HLS / LL-HLS、MPEG-DASH、MoQ (<code>/moq</code>)</td>
+            <td>浏览器原生 <code>RTCPeerConnection</code>、<code>WebSocket</code>、<code>fetch</code> 流式读取</td>
+          </tr>
+          <tr>
+            <td><strong>本地文件与容器</strong></td>
+            <td>MPEG-TS (<code>.ts</code>)、FLV / Enhanced-FLV (<code>.flv</code>)、MP4 (<code>.mp4</code>)、WebM、MKV、MOV、Ogg、MP3/WAV/AAC</td>
+            <td><code>qmwasm</code> 解复用/封装 TS &amp; FLV；标准容器原生直播</td>
+          </tr>
+          <tr>
+            <td><strong>视频编解码</strong></td>
+            <td><strong>H.264 (AVC)</strong>、<strong>H.265 (HEVC)</strong>、<strong>AV1</strong>（L2 服务端已齐备）</td>
+            <td><code>probeCodec</code> 提取 VPS/SPS/PPS 生成 <code>avcC</code>/<code>hvcC</code>，WebCodecs 硬件加速编解码</td>
+          </tr>
+          <tr>
+            <td><strong>音频编解码</strong></td>
+            <td><strong>AAC</strong>、<strong>Opus</strong>、<strong>G.711 (PCMA/PCMU)</strong></td>
+            <td>TS/FLV 透传 + WebCodecs <code>AudioDecoder</code> → WebAudio 同步输出</td>
+          </tr>
+          <tr>
+            <td><strong>网页输出/渲染方式</strong></td>
+            <td>① WebCodecs → <code>&lt;canvas&gt;</code>；② WebAudio；③ MSE → <code>&lt;video&gt;</code>；④ Blob URL → <code>&lt;video&gt;</code>；⑤ TS/FLV 文件导出</td>
+            <td>按延迟与兼容性自动匹配最优渲染管线</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>3. qmwasm 4+1 架构视图</h2>
+
+      <h3>3.1 逻辑视图（Logical View）</h3>
+      <p>遵循严格单向边界：JS 侧负责 I/O（网络/文件）与 GPU/音频输出（WebCodecs/Canvas/MSE），Go WASM 侧只做<strong>纯计算、无状态/轻状态字节流解析与封装</strong>，通过值语义对象（Plain JS Object + <code>Uint8Array</code>）交互。</p>
+
+      <h3>3.2 开发视图（Development View — 复用 QuickMedia 清单）</h3>
+      <table>
+        <thead>
+          <tr><th>QuickMedia 仓库包</th><th>是否复用到 qmwasm</th><th>原因与职责</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>container/</code> (TS / FLV / AnnexB / ERTMP)</td><td>✅ <strong>直接复用</strong></td><td>纯字节流解析与复用，前后端 100% 同源，避免行为漂移</td></tr>
+          <tr><td><code>container/{h264,h265,aac,opus}</code></td><td>✅ <strong>直接复用</strong></td><td>参数集、NAL 分类、编解码封装契约</td></tr>
+          <tr><td><code>kernel/{stream,registry}</code> &amp; <code>memory/</code></td><td>✅ <strong>直接复用</strong></td><td>统一 <code>Unit</code> 数据结构与零拷贝内存原语</td></tr>
+          <tr><td><code>qmwasm/wasmexport/</code></td><td>✅ <strong>WASM 专用薄层</strong></td><td><code>ProbeCodec</code>、<code>BuildAVCC/HVCC</code>、<code>MuxTS/MuxFLV</code>、<code>TS↔FLV</code></td></tr>
+          <tr><td><code>adapters/*</code>、<code>cluster/</code>、<code>recorder/</code>、<code>transcode/</code></td><td>❌ <strong>刻意排除</strong></td><td>依赖 <code>net</code> / <code>os/exec</code> / 监听端口，无法也不应在浏览器 WASM 内运行</td></tr>
+        </tbody>
+      </table>
+
+      <h3>3.3 进程 / 线程视图（Process View）</h3>
+      <ul>
+        <li><strong>主线程</strong>：UI 交互、<code>&lt;canvas&gt;</code> 渲染、<code>&lt;video&gt;</code> 控制与轻量探测。</li>
+        <li><strong>WebCodecs 浏览器硬件线程</strong>：<code>VideoDecoder</code> / <code>VideoEncoder</code> 在浏览器 GPU/媒体进程异步执行，不阻塞 JS 主线程。</li>
+        <li><strong>可选 Web Worker</strong>：大文件 <code>ts2flv</code> / <code>flv2ts</code> / 重转码可放入独立 Worker 运行，保持页面 60fps 流畅。</li>
+      </ul>
+
+      <h3>3.4 物理 / 部署视图（Physical View）</h3>
+      <ul>
+        <li><strong>生产流式部署</strong>：静态托管 <code>qmwasm.wasm</code> + <code>wasm_exec.js</code>，使用 <code>WebAssembly.instantiateStreaming(fetch(...))</code> 边下边编译（Gzip/Brotli 后 ~800 KB）。</li>
+        <li><strong>零跨域单文件 Bundle</strong>：<code>qmwasm/build_bundle.mjs</code> 将两者 Base64 打包为 <code>docs/qmwasm_bundle.js</code>，支持 GitHub Pages 与本地 <code>file://</code> 直接双击运行。</li>
+      </ul>
+
+      <h3>3.5 场景视图（Scenarios — H.265 裸流解码与转封装时序）</h3>
+      <div class="mermaid">
+sequenceDiagram
+    participant UI as 浏览器页面 (JS)
+    participant WASM as qmwasm (Go WASM)
+    participant WC as WebCodecs (GPU硬解)
+    UI->>WASM: probeCodec(h265Bytes, "h265")
+    WASM-->>UI: { codec:"h265", webcodecs:"hvc1.1.6.L93.B0", description: hvcC }
+    UI->>WC: VideoDecoder.configure({ codec, description })
+    UI->>WASM: annexBToLengthPrefixed(h265Bytes)
+    WASM-->>UI: hvccChunk (Uint8Array)
+    UI->>WC: decode(EncodedVideoChunk)
+    WC-->>UI: VideoFrame → canvas.drawImage()
+      </div>
+    </section>
+
+    <section>
+      <h2>4. WebAssembly 原理与 qmwasm 编译链路</h2>
+      <h3>4.1 Go → WASM 运行原理</h3>
+      <ul>
+        <li><strong>线性内存（Linear Memory）</strong>：Go 运行时（含 GC 与 Goroutine 调度器）编译为标准 WASM 字节码，在浏览器沙箱分配一块连续的 <code>WebAssembly.Memory</code>。</li>
+        <li><strong>JS 桥接（<code>wasm_exec.js</code>）</strong>：Go 官方提供的胶水层负责提供时钟、随机源与 <code>syscall/js</code> 宿主调用；<code>qmwasm/main.go</code> 通过 <code>js.Global().Set("qmWasm", api)</code> 暴露命名空间并 <code>select {}</code> 保持实例常驻。</li>
+        <li><strong>数据边界</strong>：二进制媒体数据通过 <code>js.CopyBytesToGo</code> / <code>js.CopyBytesToJS</code> 在 JS <code>Uint8Array</code> 与 Go <code>[]byte</code> 之间显式拷贝，不暴露 Go 内部指针，避免 GC 移动导致悬垂引用。</li>
+      </ul>
+
+      <h3>4.2 编译与打包命令</h3>
+      <pre><code>cd qmwasm
+# 1. 运行纯 Go 单元测试（无需浏览器）
+go test -v ./wasmexport/...
+
+# 2. 编译并裁剪符号表（体积 ~2.8 MB，Gzip 后 ~800 KB）
+GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o qmwasm.wasm .
+
+# 3. 可选：生成免跨域单文件 Bundle（供 GitHub Pages / file:// 使用）
+GO_RELEASE=$(go env GOROOT) node build_bundle.mjs</code></pre>
+    </section>
+  </main>
+
+  <script>
+    mermaid.initialize({ startOnLoad: true, theme: 'dark' });
+  </script>
+</body>
+</html>
