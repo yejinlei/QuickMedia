@@ -185,8 +185,8 @@
 
       <div class="card">
         <div class="card-top"><span class="card-icon">🚀</span><span class="badge">SSH 一键编排</span></div>
-        <h3>部署工具 (qm) &amp; 可观测栈</h3>
-        <p>一行命令安装 <code>qm</code>，通过 SSH 一键部署与生命周期管理 <code>quickmedia</code>、<code>qmconsole</code>、<code>prometheus</code>、<code>grafana</code> 以及 <strong><code>node_exporter</code>（主机 CPU / 内存 / 磁盘 / 网卡监控）</strong>。</p>
+        <h3>部署工具 (qm) &amp; 网关 / 可观测栈</h3>
+        <p>一行命令安装 <code>qm</code>，通过 SSH 一键部署与生命周期管理 <code>quickmedia</code>、<code>qmconsole</code>、<strong><code>caddy</code>（自动 HTTPS/WSS 网关）</strong>、<code>prometheus</code>、<code>grafana</code> 以及 <strong><code>node_exporter</code>（主机资源监控）</strong>。</p>
         <div class="card-actions">
           <a class="btn btn-primary btn-sm" href="./deploy.html">📖 部署手册</a>
         </div>
@@ -219,10 +219,11 @@
         <pre><code># 1. 本机安装 qm
 curl -fsSL https://raw.githubusercontent.com/yejinlei/quickmedia/main/install.sh | bash
 
-# 2. 部署媒体服务、管控平台与主机监控 (node_exporter)
-qm component install quickmedia    -host 10.0.0.11
-qm component install qmconsole     -host 10.0.0.11 -listen-port 8090
-qm component install node_exporter -host 10.0.0.11</code></pre>
+# 2. 部署媒体服务、管控平台、HTTPS 网关与主机监控
+qm component -host 10.0.0.11 install quickmedia
+qm component -host 10.0.0.11 -listen-port 8090 install qmconsole
+qm component -host 10.0.0.11 install caddy
+qm component -host 10.0.0.11 install node_exporter</code></pre>
       </div>
       <div class="quick-card">
         <h3>方式二：本机编译运行</h3>

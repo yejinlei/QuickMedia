@@ -75,7 +75,7 @@ flowchart LR
 | **`quickmedia`** | `Go` 单二进制 | 多协议流媒体内核、Peer Mesh 无中心集群、MP4 录像与场景切分、热更新安全与磁盘配额 | [🎬 播放 Demo](https://yejinlei.github.io/QuickMedia/demo.html) · [📖 用户手册](https://yejinlei.github.io/QuickMedia/user-manual.html) · [📐 架构手册](https://yejinlei.github.io/QuickMedia/architecture.html) |
 | **`qmconsole`** | `Vue 3` + `Go` 单二进制 | 多集群流媒体管控平台（`go:embed` 内嵌前端，支持 **SQLite / MySQL / TiDB**），含 1/4/9 宫格分屏墙、WHIP 推流、RBAC/审计与 `node_exporter` 主机监控 | [📖 使用手册](https://yejinlei.github.io/QuickMedia/qmconsole-user.html) · [📐 架构手册](https://yejinlei.github.io/QuickMedia/qmconsole-arch.html) |
 | **`qmwasm`** | `Go js/wasm` | 浏览器内解复用 / 无损转封装 / H.264 & H.265 裸流探测引擎，结合 MSE / WebCodecs GPU 硬件解码 | [🧪 在线 Demo](https://yejinlei.github.io/QuickMedia/qmwasm.html) · [📐 架构手册](https://yejinlei.github.io/QuickMedia/qmwasm-arch.html) |
-| **`qm`** | `Go` SSH 编排工具 | 一键安装、升级与全生命周期托管 `quickmedia`、`qmconsole`、`prometheus`、`grafana`、`node_exporter` | [🚀 部署手册](https://yejinlei.github.io/QuickMedia/deploy.html) |
+| **`qm`** | `Go` SSH 编排工具 | 一键安装、升级与全生命周期托管 `quickmedia`、`qmconsole`、`caddy` (HTTPS/WSS 网关)、`prometheus`、`grafana`、`node_exporter` | [🚀 部署手册](https://yejinlei.github.io/QuickMedia/deploy.html) |
 
 ---
 
