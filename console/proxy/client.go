@@ -1,12 +1,15 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -21,14 +24,22 @@ func NewClient() *Client {
 	}
 }
 
+type HostMetrics struct {
+	Available   bool    `json:"available"`
+	Load1       float64 `json:"load1"`
+	MemUsedPct  float64 `json:"mem_used_pct"`
+	DiskUsedPct float64 `json:"disk_used_pct"`
+}
+
 type NodeHealth struct {
-	Online      bool    `json:"online"`
-	Status      string  `json:"status"`
-	LatencyMs   int64   `json:"latency_ms"`
-	ActivePaths int     `json:"active_paths"`
-	Viewers     int     `json:"viewers"`
-	Watermark   float64 `json:"disk_watermark"`
-	Error       string  `json:"error,omitempty"`
+	Online      bool        `json:"online"`
+	Status      string      `json:"status"`
+	LatencyMs   int64       `json:"latency_ms"`
+	ActivePaths int         `json:"active_paths"`
+	Viewers     int         `json:"viewers"`
+	Watermark   float64     `json:"disk_watermark"`
+	Host        HostMetrics `json:"host"`
+	Error       string      `json:"error,omitempty"`
 }
 
 func (c *Client) Do(ctx context.Context, method, endpoint, adminToken, path string, body []byte) ([]byte, int, string, error) {
@@ -101,5 +112,65 @@ func (c *Client) Probe(ctx context.Context, endpoint, adminToken string) NodeHea
 			}
 		}
 	}
+
+	// Best-effort scrape node_exporter (:9100/metrics) on the same host
+	h.Host = c.ProbeNodeExporter(ctx, endpoint)
 	return h
+}
+
+// ProbeNodeExporter scrapes standard Prometheus node_exporter metrics on :9100 of the node's host.
+func (c *Client) ProbeNodeExporter(ctx context.Context, endpoint string) HostMetrics {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() == "" {
+		return HostMetrics{}
+	}
+	neCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	neURL := fmt.Sprintf("http://%s:9100/metrics", u.Hostname())
+	req, err := http.NewRequestWithContext(neCtx, http.MethodGet, neURL, nil)
+	if err != nil {
+		return HostMetrics{}
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		return HostMetrics{}
+	}
+	defer resp.Body.Close()
+
+	var hm HostMetrics
+	var memTotal, memAvail, fsSize, fsAvail float64
+	sc := bufio.NewScanner(io.LimitReader(resp.Body, 2<<20))
+	for sc.Scan() {
+		line := sc.Text()
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		if strings.HasPrefix(line, "node_load1 ") {
+			hm.Load1, _ = strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(line, "node_load1 ")), 64)
+			hm.Available = true
+		} else if strings.HasPrefix(line, "node_memory_MemTotal_bytes ") {
+			memTotal, _ = strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(line, "node_memory_MemTotal_bytes ")), 64)
+		} else if strings.HasPrefix(line, "node_memory_MemAvailable_bytes ") {
+			memAvail, _ = strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(line, "node_memory_MemAvailable_bytes ")), 64)
+		} else if strings.HasPrefix(line, "node_filesystem_size_bytes{") && strings.Contains(line, `mountpoint="/"`) {
+			if idx := strings.LastIndexByte(line, ' '); idx > 0 {
+				fsSize, _ = strconv.ParseFloat(strings.TrimSpace(line[idx+1:]), 64)
+			}
+		} else if strings.HasPrefix(line, "node_filesystem_avail_bytes{") && strings.Contains(line, `mountpoint="/"`) {
+			if idx := strings.LastIndexByte(line, ' '); idx > 0 {
+				fsAvail, _ = strconv.ParseFloat(strings.TrimSpace(line[idx+1:]), 64)
+			}
+		}
+	}
+	if memTotal > 0 {
+		hm.MemUsedPct = (memTotal - memAvail) / memTotal * 100
+		hm.Available = true
+	}
+	if fsSize > 0 {
+		hm.DiskUsedPct = (fsSize - fsAvail) / fsSize * 100
+	}
+	return hm
 }

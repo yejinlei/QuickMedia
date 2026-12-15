@@ -83,7 +83,7 @@
           <div class="card">
             <div class="card-head"><h3>🌐 节点健康状态一览</h3></div>
             <table class="tbl">
-              <thead><tr><th>节点名称</th><th>地址</th><th>区域</th><th>状态</th><th>延迟</th><th>活跃流</th><th>观众数</th></tr></thead>
+              <thead><tr><th>节点名称</th><th>地址</th><th>区域</th><th>状态</th><th>延迟</th><th>活跃流</th><th>观众数</th><th>主机资源 (node_exporter)</th></tr></thead>
               <tbody>
                 <tr v-for="n in overview.nodes || []" :key="n.id">
                   <td><strong>{{ n.name }}</strong></td>
@@ -93,6 +93,12 @@
                   <td>{{ n.health?.latency_ms ?? '-' }} ms</td>
                   <td>{{ n.health?.active_paths ?? 0 }}</td>
                   <td>{{ n.health?.viewers ?? 0 }}</td>
+                  <td>
+                    <span v-if="n.health?.host?.available" class="muted">
+                      Load {{ n.health.host.load1.toFixed(2) }} · 内存 {{ n.health.host.mem_used_pct.toFixed(0) }}% · 磁盘 {{ n.health.host.disk_used_pct.toFixed(0) }}%
+                    </span>
+                    <span v-else class="muted">未安装 node_exporter</span>
+                  </td>
                 </tr>
               </tbody>
             </table>
