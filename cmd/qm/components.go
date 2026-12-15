@@ -103,6 +103,42 @@ var componentRegistry = map[string]Component{
 			return systemdUnit(ctx.BinPath, ctx.ConfigDir+"/config.json")
 		},
 	},
+	"qmconsole": {
+		ID:   "qmconsole",
+		Desc: "QuickMedia Web Control Platform (Vue 3 + Go)",
+		Source: Source{
+			Kind:  "github",
+			Repo:  "yejinlei/quickmedia",
+			Asset: "qmconsole-*",
+		},
+		BinPath: "/opt/quickmedia/qmconsole",
+		Setup: func(s *SSH, ctx *ComponentContext) error {
+			if _, err := s.Run(fmt.Sprintf("mkdir -p %s", quote(ctx.DataDir))); err != nil {
+				return fmt.Errorf("mkdir data dir: %w", err)
+			}
+			return nil
+		},
+		Unit: func(ctx *ComponentContext) []byte {
+			port := ctx.Port
+			if port <= 0 {
+				port = 8090
+			}
+			return []byte(fmt.Sprintf(`[Unit]
+Description=QuickMedia Control Platform (qmconsole)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%s -http :%d -db-driver sqlite -db-dsn %s/qmconsole.db
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+`, ctx.BinPath, port, ctx.DataDir))
+		},
+	},
 	"prometheus": {
 		ID:   "prometheus",
 		Desc: "Prometheus metrics scraper",

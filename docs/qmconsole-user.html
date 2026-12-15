@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>管控平台 (qmconsole) — 使用手册 · QuickMedia</title>
+  <style>
+    :root { --bg:#070b14; --card:rgba(30,41,59,0.72); --border:rgba(148,163,184,0.18); --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --accent2:#818cf8; --green:#34d399; }
+    * { box-sizing:border-box; margin:0; padding:0; }
+    html { scroll-behavior:smooth; color-scheme:dark; }
+    body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC",sans-serif; background:var(--bg); color:var(--text); line-height:1.75; }
+    header { position:sticky; top:0; z-index:50; backdrop-filter:blur(14px); background:rgba(7,11,20,0.85); border-bottom:1px solid var(--border); }
+    .nav-wrap { max-width:1260px; margin:0 auto; padding:14px 24px; display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+    .logo { display:flex; align-items:center; gap:10px; font-size:19px; font-weight:800; color:#fff; text-decoration:none; }
+    .logo-badge { width:32px; height:32px; border-radius:9px; display:grid; place-items:center; background:linear-gradient(135deg,var(--accent),var(--accent2)); color:#070b14; font-weight:900; font-size:15px; }
+    .menu { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+    .menu a, .menu button { background:transparent; border:1px solid transparent; color:var(--muted); padding:8px 14px; border-radius:8px; font-size:14px; font-weight:500; cursor:pointer; text-decoration:none; transition:.18s; }
+    .menu a:hover, .menu button:hover { color:#fff; background:rgba(255,255,255,0.06); }
+    .menu .active { color:var(--accent); background:rgba(56,189,248,0.12); border-color:rgba(56,189,248,0.35); }
+    .menu a.gh { border-color:var(--border); color:var(--text); }
+    .nav-drop { position:relative; display:inline-block; }
+    .nav-drop-menu { display:none; position:absolute; top:100%; left:0; min-width:190px; background:#0f172a; border:1px solid var(--border); border-radius:10px; padding:6px; box-shadow:0 12px 32px rgba(0,0,0,0.45); z-index:99; }
+    .nav-drop:hover .nav-drop-menu, .nav-drop:focus-within .nav-drop-menu { display:flex; flex-direction:column; gap:4px; }
+    .nav-drop-menu a { display:block; padding:8px 12px; border-radius:6px; font-size:13.5px; color:var(--text); text-decoration:none; }
+    .nav-drop-menu a:hover, .nav-drop-menu a.active { background:rgba(56,189,248,0.14); color:var(--accent); }
+    .layout { max-width:1260px; margin:0 auto; padding:28px 24px 80px; display:grid; grid-template-columns:230px 1fr; gap:28px; align-items:start; }
+    .toc { position:sticky; top:76px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; font-size:13px; scrollbar-width:none; -ms-overflow-style:none; }
+    .toc::-webkit-scrollbar { display:none; }
+    .toc h4 { font-size:12px; text-transform:uppercase; color:var(--muted); margin-bottom:10px; }
+    .toc a { display:block; color:var(--text); text-decoration:none; padding:5px 8px; border-radius:6px; margin-bottom:2px; }
+    .toc a:hover { background:rgba(56,189,248,0.12); color:var(--accent); }
+    @media (max-width:920px) { .layout { grid-template-columns:1fr; } .toc { position:static; } }
+    section { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:26px 28px; margin-bottom:22px; }
+    h1 { font-size:30px; color:#fff; margin-bottom:10px; }
+    .lead { color:var(--muted); font-size:14.5px; margin-bottom:22px; }
+    h2 { font-size:20px; color:var(--accent); margin-bottom:14px; border-bottom:1px solid var(--border); padding-bottom:8px; scroll-margin-top:84px; }
+    p, li { font-size:14.2px; }
+    ul { margin:8px 0 12px 22px; }
+    pre { background:#070b14; border:1px solid var(--border); border-radius:10px; padding:14px 16px; overflow-x:auto; font-size:12.8px; color:#cbd5e1; margin:12px 0; }
+    code { background:#1e293b; padding:2px 6px; border-radius:4px; color:#7dd3fc; font-size:12.5px; }
+    pre code { background:transparent; padding:0; color:#e2e8f0; }
+    table { width:100%; border-collapse:collapse; margin:14px 0; font-size:13.5px; }
+    th, td { border:1px solid var(--border); padding:9px 12px; text-align:left; }
+    th { background:#1e293b; color:#f8fafc; }
+    footer { border-top:1px solid var(--border); padding:28px 24px; text-align:center; color:var(--muted); font-size:13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav-wrap">
+      <a class="logo" href="./index.html"><span class="logo-badge">QM</span>QuickMedia</a>
+      <nav class="menu">
+        <a href="./index.html">主页</a>
+        <div class="nav-drop">
+          <button type="button" style="border-color:var(--border);color:var(--text)">📡 媒体服务器(QuickMedia) ▾</button>
+          <div class="nav-drop-menu">
+            <a href="./demo.html">🎬 播放 Demo &amp; 推流</a>
+            <a href="./user-manual.html">📖 用户手册</a>
+            <a href="./architecture.html">📐 架构手册</a>
+          </div>
+        </div>
+        <div class="nav-drop">
+          <button type="button" style="border-color:var(--border);color:var(--text)">🎬 Web播放器(qmwasm) ▾</button>
+          <div class="nav-drop-menu">
+            <a href="./qmwasm-arch.html">📐 架构手册</a>
+            <a href="./qmwasm.html">🧪 Demo页</a>
+          </div>
+        </div>
+        <div class="nav-drop">
+          <button type="button" class="active">🎛️ 管控平台(qmconsole) ▾</button>
+          <div class="nav-drop-menu">
+            <a href="./qmconsole-arch.html">📐 架构手册</a>
+            <a class="active" href="./qmconsole-user.html">📖 使用手册</a>
+          </div>
+        </div>
+        <a href="./deploy.html">🚀 部署工具(qm)</a>
+        <a class="gh" href="https://github.com/yejinlei/QuickMedia" target="_blank">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="toc">
+      <h4>章节目录</h4>
+      <a href="#u1">1. 一键安装 (qm)</a>
+      <a href="#u2">2. 源码构建与启动</a>
+      <a href="#u3">3. 数据库配置 (SQLite / MySQL / TiDB)</a>
+      <a href="#u4">4. 命令行参数一览</a>
+      <a href="#u5">5. 日常运维操作指南</a>
+    </aside>
+    <main>
+      <h1>管控平台 (qmconsole) 使用手册</h1>
+      <p class="lead">快速部署与使用 <code>qmconsole</code>，可视化管理单机或多节点 QuickMedia 流媒体集群。</p>
+
+      <section id="u1">
+        <h2>1. 一键安装 (qm)</h2>
+        <p>已安装 <code>qm</code> 部署工具后，一行命令即可将 <code>qmconsole</code> 安装到目标服务器并托管为 systemd 服务：</p>
+        <pre><code>qm component install qmconsole -host 10.0.0.11 -listen-port 8090</code></pre>
+        <p>安装完成后，浏览器访问 <code>http://10.0.0.11:8090</code>，默认管理员账号 <code>admin</code> / <code>admin123</code>（首次登录后建议修改）。</p>
+      </section>
+
+      <section id="u2">
+        <h2>2. 源码构建与启动</h2>
+        <pre><code># 1. 构建 Vue 3 前端（自动输出到 console/api/dist 供 go:embed 打包）
+cd console/web
+npm install &amp;&amp; npm run build
+
+# 2. 编译纯 Go 单二进制（支持 Linux/Windows/macOS 交叉编译）
+cd ..
+GOWORK=off CGO_ENABLED=0 go build -o qmconsole .
+
+# 3. 启动（默认使用 SQLite，监听 :8090）
+./qmconsole -http :8090 -default-node http://127.0.0.1:8080</code></pre>
+      </section>
+
+      <section id="u3">
+        <h2>3. 数据库配置 (SQLite / MySQL / TiDB)</h2>
+        <pre><code># 模式 A：SQLite（默认，零配置单文件）
+./qmconsole -db-driver sqlite -db-dsn ./qm-console.db
+
+# 模式 B：MySQL 8 / TiDB / MariaDB（推荐生产多集群）
+./qmconsole -db-driver mysql \
+  -db-dsn "root:password@tcp(127.0.0.1:4000)/qm_console?parseTime=true"</code></pre>
+      </section>
+
+      <section id="u4">
+        <h2>4. 命令行参数一览</h2>
+        <table>
+          <thead><tr><th>参数</th><th>默认值</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td><code>-http</code></td><td><code>:8090</code></td><td>管控平台 HTTP 监听地址</td></tr>
+            <tr><td><code>-db-driver</code></td><td><code>sqlite</code></td><td>数据库驱动：<code>sqlite</code> 或 <code>mysql</code>（兼容 TiDB）</td></tr>
+            <tr><td><code>-db-dsn</code></td><td><code>./qm-console.db</code></td><td>SQLite 文件路径或 MySQL/TiDB 连接串</td></tr>
+            <tr><td><code>-jwt-secret</code></td><td>内置默认值</td><td>JWT 签名密钥（生产环境务必指定随机强密钥）</td></tr>
+            <tr><td><code>-default-node</code></td><td><code>http://127.0.0.1:8080</code></td><td>首次启动自动纳管的默认 QuickMedia 节点</td></tr>
+            <tr><td><code>-admin-pass</code></td><td><code>admin123</code></td><td>首次初始化默认管理员密码</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="u5">
+        <h2>5. 日常运维操作指南</h2>
+        <ul>
+          <li><strong>添加集群节点</strong>：进入「多节点集群」填写节点名、HTTP 地址与 Admin Token，右上角下拉框可随时切换当前操作节点。</li>
+          <li><strong>分屏监控与截图</strong>：进入「实时流与分屏墙」，切换 1/4/9 宫格与 WS-FLV/HLS/WebRTC WHEP 协议，点击「▶ 上墙」实时预览，点击「📷 截图」调用 KeyTap 零阻塞抓拍。</li>
+          <li><strong>拉流代理 &amp; 在线推流</strong>：在「拉流代理 &amp; 在线推流」可视化添加 RTSP/RTMP/SRT/RIST/UDP/GB28181 持久拉流，或直接调用本机摄像头通过 WebRTC WHIP 推流。</li>
+          <li><strong>安全与审计</strong>：在「安全治理 &amp; RBAC」热更新节点 Token/IP-CIDR 策略、管理 <code>admin/operator/viewer</code> 角色，所有写操作均自动记录在「告警与审计日志」。</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <footer>QuickMedia · Apache-2.0 License · qmconsole 管控平台</footer>
+</body>
+</html>
