@@ -82,3 +82,29 @@ func listComponents(cfg ConnConfig) error {
 	fmt.Println(trimmed)
 	return nil
 }
+
+// controlComponentByID runs systemctl start/stop/restart/status for a registered component on a remote host.
+func controlComponentByID(cfg ConnConfig, id, action string) error {
+	if _, ok := componentRegistry[id]; !ok {
+		return fmt.Errorf("unknown component %q", id)
+	}
+	s, err := dial(cfg)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	cmd := fmt.Sprintf("systemctl %s %s", action, quote(id))
+	if action == "status" {
+		cmd = fmt.Sprintf("systemctl is-active %s || true", quote(id))
+	}
+	out, err := s.Run(cmd)
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", action, id, err)
+	}
+	if out != "" {
+		fmt.Printf("%s (%s): %s\n", id, cfg.Host, out)
+	} else {
+		fmt.Printf("%s (%s): %s ok\n", id, cfg.Host, action)
+	}
+	return nil
+}

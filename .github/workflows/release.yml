@@ -35,6 +35,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build qmconsole Vue 3 frontend
+        run: |
+          cd console/web
+          npm install
+          npm run build
+        shell: bash
       - name: Build binaries
         env:
           CGO_ENABLED: "0"
@@ -45,6 +54,7 @@ jobs:
           mkdir -p dist
           go build -trimpath -ldflags="-s -w" -o "dist/quickmedia-${GOOS}-${GOARCH}${EXT}" ./cmd/quickmedia
           go build -trimpath -ldflags="-s -w -X main.Version=${GITHUB_REF_NAME}" -o "dist/qm-${GOOS}-${GOARCH}${EXT}" ./cmd/qm
+          (cd console && GOWORK=off go build -trimpath -ldflags="-s -w" -o "../dist/qmconsole-${GOOS}-${GOARCH}${EXT}" .)
         shell: bash
       - uses: actions/upload-artifact@v4
         with:

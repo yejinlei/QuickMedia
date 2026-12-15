@@ -61,7 +61,7 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `qm - QuickMedia installer
 
 Usage:
-  qm component <install|uninstall|list> [flags]   manage one component on a host
+  qm component <install|upgrade|start|stop|restart|status|uninstall|list> [flags]  manage one component on a host
   qm cluster <template|deploy|start|stop|status|destroy>  manage a multi-node topology
   qm self-update                                   update qm itself
   qm version                                       print version
@@ -111,12 +111,12 @@ func runComponent(args []string) error {
 	}
 
 	switch rest[0] {
-	case "install":
+	case "install", "upgrade":
 		if *host == "" {
-			return fmt.Errorf("component install: -host is required")
+			return fmt.Errorf("component %s: -host is required", rest[0])
 		}
 		if len(rest) < 2 {
-			return fmt.Errorf("component install: need a component name")
+			return fmt.Errorf("component %s: need a component name", rest[0])
 		}
 		return installComponentByID(cfg, rest[1], installOptions{
 			targets:    rest[2:],
@@ -128,6 +128,14 @@ func runComponent(args []string) error {
 			config:     customConfig,
 			port:       *listenPort,
 		})
+	case "start", "stop", "restart", "status":
+		if *host == "" {
+			return fmt.Errorf("component %s: -host is required", rest[0])
+		}
+		if len(rest) < 2 {
+			return fmt.Errorf("component %s: need a component name", rest[0])
+		}
+		return controlComponentByID(cfg, rest[1], rest[0])
 	case "uninstall":
 		if *host == "" {
 			return fmt.Errorf("component uninstall: -host is required")

@@ -28,6 +28,8 @@ type Topology struct {
 	// Observability is the optional monitoring stack to deploy alongside the
 	// cluster (prometheus/grafana/node_exporter).
 	Observability *Obs `yaml:"observability,omitempty"`
+	// Console deploys the optional qmconsole Web Control Platform alongside the cluster.
+	Console *ConsoleSpec `yaml:"console,omitempty"`
 	// Components carries per-component install and configuration overrides,
 	// keyed by component ID (quickmedia, prometheus, grafana, node_exporter).
 	// It is qm's counterpart to tiup's per-role server sections: one place to
@@ -204,4 +206,13 @@ func (t *Topology) node(n Node) Node {
 		n.ConfigDir = "/etc/quickmedia"
 	}
 	return n
+}
+
+// ConsoleSpec describes the optional qmconsole control platform deployment.
+type ConsoleSpec struct {
+	Enabled bool   `yaml:"enabled,omitempty"`
+	Host    string `yaml:"host,omitempty"`
+	Port    int    `yaml:"port,omitempty"`
+	DataDir string `yaml:"data_dir,omitempty"`
+	Version string `yaml:"version,omitempty"`
 }

@@ -56,6 +56,22 @@ func deployCluster(t *Topology, src Source, password string) error {
 			return fmt.Errorf("observability: %w", err)
 		}
 	}
+	if t.Console != nil && t.Console.Enabled {
+		fmt.Println("deploying qmconsole control platform")
+		n := t.node(t.Installs[0])
+		host := t.Console.Host
+		if host == "" {
+			host = n.Host
+		}
+		cfg := ConnConfig{Host: host, Port: n.Port, User: n.User, KeyFile: n.SSHKey, Password: password}
+		if err := installComponentByID(cfg, "qmconsole", installOptions{
+			version: t.Console.Version,
+			port:    t.Console.Port,
+			dataDir: t.Console.DataDir,
+		}); err != nil {
+			return fmt.Errorf("console: %w", err)
+		}
+	}
 	return nil
 }
 

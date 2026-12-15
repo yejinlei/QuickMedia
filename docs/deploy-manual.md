@@ -69,6 +69,7 @@ qm component install node_exporter -host 10.0.0.11
 | 组件 | 来源 | 说明 |
 |------|------|------|
 | `quickmedia` | 本项目 GitHub release | 媒体服务二进制 |
+| `qmconsole` | 本项目 GitHub release | Vue 3 + Go 多集群管控平台（支持 SQLite / MySQL / TiDB） |
 | `prometheus` | prometheus/prometheus | 抓取各节点 `/metrics` |
 | `grafana` | dl.grafana.com | 内置 QuickMedia 仪表盘 |
 | `node_exporter` | prometheus/node_exporter | 主机指标 |
@@ -93,10 +94,15 @@ qm component install prometheus -host 10.0.0.11 -config ./my-prometheus.yml
 | `-listen-port` | 组件默认 | 覆盖监听端口 |
 | `-config <file>` | 生成的配置 | 用文件内容替换生成配置 |
 
-列表 / 卸载：
+生命周期管理（启动 / 停止 / 重启 / 状态 / 升级 / 列表 / 卸载）：
 
 ```bash
-qm component list -host 10.0.0.11
+qm component status    qmconsole  -host 10.0.0.11
+qm component restart   qmconsole  -host 10.0.0.11
+qm component stop      qmconsole  -host 10.0.0.11
+qm component start     qmconsole  -host 10.0.0.11
+qm component upgrade   quickmedia -host 10.0.0.11
+qm component list                 -host 10.0.0.11
 qm component uninstall prometheus -host 10.0.0.11
 ```
 
