@@ -263,6 +263,81 @@ if (file.name.endsWith('.flv') || file.name.endsWith('.ts')) {
 }</code></pre>
       </div>
     </section>
+
+    <!-- 8. HTTP-fMP4 -->
+    <section class="demo-card">
+      <div class="demo-head">
+        <h2>8. HTTP-fMP4 (<code>/fmp4/&lt;path&gt;.mp4</code>) — 分片 MP4 直出</h2>
+        <span class="badge" id="st-fmp4">就绪（默认内置 MP4 样本，可改填 QuickMedia /fmp4/）</span>
+      </div>
+      <div class="split">
+        <div>
+          <div class="row">
+            <input type="text" id="url-fmp4" value="./samples/sample_h264.mp4" />
+            <button onclick="playFMP4()">▶ 播放</button>
+            <button class="stop" onclick="stopFMP4()">■ 停止</button>
+          </div>
+          <video id="v-fmp4" controls loop playsinline muted></video>
+          <div class="hint">对接本地 QuickMedia：改为 <code>http://127.0.0.1:8080/fmp4/live/cam1.mp4</code></div>
+        </div>
+        <pre><code>// HTTP-fMP4 播放开发代码
+const video = document.getElementById('v-fmp4');
+video.src = 'http://127.0.0.1:8080/fmp4/live/cam1.mp4';
+video.play();</code></pre>
+      </div>
+    </section>
+
+    <!-- 9. MoQ -->
+    <section class="demo-card">
+      <div class="demo-head">
+        <h2>9. MoQ (<code>/moq?path=...</code>) — Media-over-QUIC 对象流</h2>
+        <span class="badge" id="st-moq">需指向运行中的 QuickMedia 服务</span>
+      </div>
+      <div class="split">
+        <div>
+          <div class="row">
+            <input type="text" id="url-moq" value="http://127.0.0.1:8080/moq?path=live/cam1" />
+            <button onclick="connectMoQ()">▶ 拉取 MoQ 流</button>
+            <button class="stop" onclick="stopMoQ()">■ 停止</button>
+          </div>
+          <pre id="moq-log" style="height:240px">点击“拉取 MoQ 流”将通过 fetch ReadableStream 实时读取 GOP 分组二进制 Object 帧</pre>
+        </div>
+        <pre><code>// MoQ 流式拉取开发代码 (Fetch ReadableStream)
+const res = await fetch('http://127.0.0.1:8080/moq?path=live/cam1');
+const reader = res.body.getReader();
+while (true) {
+  const { done, value } = await reader.read();
+  if (done) break;
+  // 按 29 字节头 + 4 字节长度解析 Object (GroupID / ObjectID / Key / Payload)
+  console.log('MoQ chunk bytes:', value.byteLength);
+}</code></pre>
+      </div>
+    </section>
+
+    <!-- 10. qmwasm TS <-> FLV Remux & Export -->
+    <section class="demo-card">
+      <div class="demo-head">
+        <h2>10. qmwasm 容器无损互转导出 (TS ↔ FLV) — 零重编码下载</h2>
+        <span class="badge" id="st-remux">就绪（一键用 Go WASM 互转在线样本并下载）</span>
+      </div>
+      <div class="split">
+        <div>
+          <div class="row">
+            <button onclick="runRemux('ts2flv')">🔄 TS → FLV 并下载</button>
+            <button onclick="runRemux('flv2ts')">🔄 FLV → TS 并下载</button>
+          </div>
+          <pre id="remux-log" style="height:180px">点击上方按钮：浏览器内直接调用 qmWasm.ts2flv / qmWasm.flv2ts 完成无损转封装并触发下载</pre>
+        </div>
+        <pre><code>// qmwasm 浏览器内无损转封装代码
+await ensureQmWasm();
+// 1. TS -> FLV
+const flvBytes = qmWasm.ts2flv(tsUint8Array);
+// 2. FLV -> TS
+const tsBytes  = qmWasm.flv2ts(flvUint8Array);
+// 生成 Blob 供下载或预览
+const url = URL.createObjectURL(new Blob([flvBytes]));</code></pre>
+      </div>
+    </section>
   </main>
 
   <script>
@@ -413,6 +488,65 @@ if (file.name.endsWith('.flv') || file.name.endsWith('.ts')) {
         localInst = mpegts.createPlayer({ type: ext === 'ts' ? 'mpegts' : 'flv', isLive: false, url: localURL });
         localInst.attachMediaElement(v); localInst.load(); localInst.play();
       } else { v.src = localURL; v.play().catch(() => {}); }
+    }
+
+    function playFMP4() {
+      const url = document.getElementById('url-fmp4').value.trim();
+      const v = document.getElementById('v-fmp4');
+      v.onplaying = () => document.getElementById('st-fmp4').textContent = `播放中 (${v.videoWidth}x${v.videoHeight})`;
+      v.src = url; v.play().catch(() => {});
+    }
+    function stopFMP4() {
+      const v = document.getElementById('v-fmp4'); v.pause(); v.removeAttribute('src'); v.load();
+      document.getElementById('st-fmp4').textContent = '已停止';
+    }
+
+    let moqAbort = null;
+    async function connectMoQ() {
+      stopMoQ();
+      const url = document.getElementById('url-moq').value.trim();
+      const st = document.getElementById('st-moq');
+      const log = document.getElementById('moq-log');
+      moqAbort = new AbortController();
+      st.textContent = '连接中...'; log.textContent = 'GET ' + url + '\n';
+      try {
+        const res = await fetch(url, { signal: moqAbort.signal });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        st.textContent = '接收中';
+        const reader = res.body.getReader();
+        let total = 0, chunks = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks++; total += value.byteLength;
+          log.textContent = `已接收 ${chunks} 个 MoQ 数据块，共 ${(total/1024).toFixed(1)} KB`;
+        }
+      } catch (e) { if (e.name !== 'AbortError') st.textContent = '失败: ' + e.message; }
+    }
+    function stopMoQ() {
+      if (moqAbort) { moqAbort.abort(); moqAbort = null; }
+      document.getElementById('st-moq').textContent = '已停止';
+    }
+
+    async function runRemux(mode) {
+      const st = document.getElementById('st-remux');
+      const log = document.getElementById('remux-log');
+      st.textContent = '转换中...';
+      try {
+        await ensureQmWasm();
+        const srcFile = mode === 'ts2flv' ? 'sample_h264.ts' : 'sample_h264.flv';
+        const outName = mode === 'ts2flv' ? 'remuxed.flv' : 'remuxed.ts';
+        const src = new Uint8Array(await (await fetch('./samples/' + srcFile)).arrayBuffer());
+        const t0 = performance.now();
+        const out = mode === 'ts2flv' ? qmWasm.ts2flv(src) : qmWasm.flv2ts(src);
+        const ms = Math.round(performance.now() - t0);
+        if (!out || out.error) throw new Error(out ? out.error : 'empty output');
+        st.textContent = `完成 (${ms}ms)`;
+        log.textContent = `${mode} 成功！\n输入: ${srcFile} (${src.byteLength} bytes)\n输出: ${outName} (${out.byteLength} bytes)\n耗时: ${ms} ms（已触发浏览器下载）`;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([out], { type: 'application/octet-stream' }));
+        a.download = outName; a.click();
+      } catch (e) { st.textContent = '失败'; log.textContent = e.message; }
     }
   </script>
 </body>
