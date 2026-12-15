@@ -169,7 +169,7 @@
                   <td><code>{{ s.Name }}</code></td>
                   <td>{{ (s.Tracks || []).map((t: any) => t.Codec).join(', ') || '-' }}</td>
                   <td>{{ s.Subscribers ?? 0 }}</td>
-                  <td>{{ formatBytes(s.BytesIn || 0) }}</td>
+                  <td>{{ formatBytes(s.BytesRead || s.BytesIn || 0) }}</td>
                   <td class="ops">
                     <button class="btn primary small" @click="playOnWall(s.Name)">▶ 上墙</button>
                     <button class="btn ghost small" @click="snapStream(s.Name)">📷 截图</button>
@@ -448,7 +448,8 @@ async function refreshCurrentTab() {
     } else if (activeTab.value === 'nodes') {
       nodes.value = await apiFetch<NodeItem[]>('/api/nodes') || []
     } else if (activeTab.value === 'streams' && selectedNodeId.value) {
-      streams.value = await nodeProxy<any[]>(selectedNodeId.value, '/api/v1/paths') || []
+      const res = await nodeProxy<any>(selectedNodeId.value, '/api/v1/paths')
+      streams.value = Array.isArray(res) ? res : (res?.paths || [])
     } else if (activeTab.value === 'pulls' && selectedNodeId.value) {
       const res = await nodeProxy<any>(selectedNodeId.value, '/api/v1/pulls')
       pulls.value = Array.isArray(res) ? res : (res?.pulls || [])

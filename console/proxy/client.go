@@ -83,15 +83,18 @@ func (c *Client) Probe(ctx context.Context, endpoint, adminToken string) NodeHea
 	h := NodeHealth{Online: true, Status: "ok", LatencyMs: lat}
 	_ = data
 
-	// Best-effort fetch paths count & viewers
+	// Best-effort fetch paths count & viewers (QuickMedia returns {"count":N,"paths":[...]})
 	if pData, pCode, _, pErr := c.Do(ctx, http.MethodGet, endpoint, adminToken, "/api/v1/paths", nil); pErr == nil && pCode == 200 {
-		var paths []struct {
-			Name        string `json:"Name"`
-			Subscribers int    `json:"Subscribers"`
+		var resp struct {
+			Count int `json:"count"`
+			Paths []struct {
+				Name        string `json:"Name"`
+				Subscribers int    `json:"Subscribers"`
+			} `json:"paths"`
 		}
-		if json.Unmarshal(pData, &paths) == nil {
-			h.ActivePaths = len(paths)
-			for _, p := range paths {
+		if json.Unmarshal(pData, &resp) == nil {
+			h.ActivePaths = len(resp.Paths)
+			for _, p := range resp.Paths {
 				h.Viewers += p.Subscribers
 			}
 		}
