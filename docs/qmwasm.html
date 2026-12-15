@@ -423,6 +423,69 @@ const url = URL.createObjectURL(new Blob([flvBytes]));</code></pre>
   </main>
 
   <script>
+    // --- 0. RTSP (H.264 & H.265 / HEVC) ---
+    let rtspFlvPlayer = null;
+    function stopRTSP() {
+      if (rtspFlvPlayer) { try { rtspFlvPlayer.destroy(); } catch (_) {} rtspFlvPlayer = null; }
+      const v = document.getElementById('v-rtsp');
+      v.pause(); v.removeAttribute('src'); v.load();
+      document.getElementById('st-rtsp').textContent = '已停止';
+    }
+    async function playRTSPServer() {
+      stopRTSP();
+      const qm = document.getElementById('rtsp-qm').value.trim().replace(/\/+$/, '');
+      const path = document.getElementById('rtsp-path').value.trim().replace(/^\/+/, '');
+      const src = document.getElementById('rtsp-url').value.trim();
+      const st = document.getElementById('st-rtsp');
+      if (!qm || !path || !src) { st.textContent = '请填写 QuickMedia 地址、路径与 RTSP 地址'; return; }
+      try {
+        st.textContent = '正在向 QuickMedia 注册 RTSP 拉流...';
+        const r = await fetch(`${qm}/api/v1/pulls`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path, source: src })
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const v = document.getElementById('v-rtsp');
+        const c = document.getElementById('c-rtsp');
+        c.style.display = 'none'; v.style.display = 'block';
+        const wsUrl = qm.replace(/^http/, 'ws') + '/' + path + '.flv';
+        rtspFlvPlayer = mpegts.createPlayer({ type: 'flv', isLive: true, url: wsUrl });
+        rtspFlvPlayer.attachMediaElement(v); rtspFlvPlayer.load(); rtspFlvPlayer.play();
+        st.textContent = `已接入 RTSP → WS-FLV 播放中 (${path})`;
+      } catch (e) {
+        st.textContent = '拉流失败：' + e.message + '（可点击下方离线 H.264 / H.265 样本试播）';
+      }
+    }
+    async function playRTSPSample(codec) {
+      stopRTSP();
+      const v = document.getElementById('v-rtsp');
+      const c = document.getElementById('c-rtsp');
+      v.style.display = 'none'; c.style.display = 'block';
+      const st = document.getElementById('st-rtsp');
+      try {
+        st.textContent = `加载 ${codec.toUpperCase()} 样本并用 qmwasm + WebCodecs 解码中...`;
+        const file = codec === 'h265' ? './samples/sample_h265.h265' : './samples/sample_h264.h264';
+        const buf = new Uint8Array(await (await fetch(file)).arrayBuffer());
+        await qmWasmReady();
+        const info = window.qmWasm.probeCodec(buf);
+        const ctx = c.getContext('2d');
+        const dec = new VideoDecoder({
+          output: frame => {
+            c.width = frame.displayWidth; c.height = frame.displayHeight;
+            ctx.drawImage(frame, 0, 0); frame.close();
+          },
+          error: err => { st.textContent = 'WebCodecs 错误: ' + err.message; }
+        });
+        dec.configure({ codec: info.webcodecs, description: info.description });
+        const lp = window.qmWasm.annexBToLengthPrefixed(buf);
+        dec.decode(new EncodedVideoChunk({ type: 'key', timestamp: 0, data: lp }));
+        await dec.flush();
+        dec.close();
+        st.textContent = `✅ ${info.codec.toUpperCase()} 解码渲染成功 (${info.webcodecs}, ${info.nalCount} NALs)`;
+      } catch (e) {
+        st.textContent = '解码失败：' + e.message;
+      }
+    }
     let hlsInst = null, dashInst = null, flvInst = null, tsInst = null, whepPC = null, localInst = null, localURL = null;
 
     async function ensureQmWasm() {
