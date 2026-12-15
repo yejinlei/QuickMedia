@@ -41,6 +41,8 @@ import (
 	_ "github.com/yejinlei/quickmedia/adapters/srt"
 	_ "github.com/yejinlei/quickmedia/adapters/webtc"
 	_ "github.com/yejinlei/quickmedia/container/aac"
+	_ "github.com/yejinlei/quickmedia/container/av1"
+	_ "github.com/yejinlei/quickmedia/container/g711"
 	_ "github.com/yejinlei/quickmedia/container/h264"
 	_ "github.com/yejinlei/quickmedia/container/h265"
 	_ "github.com/yejinlei/quickmedia/container/opus"
