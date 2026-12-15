@@ -45,11 +45,11 @@ func (puller) Pull(ctx context.Context, mgr *path.Manager, source, localPath str
 		return fmt.Errorf("rtsp: parse source: %w", err)
 	}
 
+	protoTCP := gortsplib.ProtocolTCP
 	c := &gortsplib.Client{
-		Scheme: u.Scheme,
-		Host:   u.Host,
-		// Transport is left to the library: it tries UDP and falls back to TCP,
-		// which is what a puller must accept rather than demanding a protocol.
+		Scheme:   u.Scheme,
+		Host:     u.Host,
+		Protocol: &protoTCP,
 	}
 	if err := c.Start(); err != nil {
 		return fmt.Errorf("rtsp: dial %s: %w", source, err)

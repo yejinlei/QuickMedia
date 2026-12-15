@@ -203,7 +203,10 @@
                 <tr v-for="p in pulls" :key="p.path">
                   <td><code>{{ p.path }}</code></td>
                   <td><code>{{ p.source }}</code></td>
-                  <td><span class="tag ok">{{ p.state || 'running' }}</span></td>
+                  <td>
+                    <span class="tag" :class="(p.status || p.state) === 'running' ? 'ok' : 'warn'">{{ p.status || p.state || 'connecting' }}</span>
+                    <div v-if="p.last_error" class="muted" style="font-size:11px;color:#fca5a5;margin-top:3px">{{ p.last_error }}</div>
+                  </td>
                   <td class="ops">
                     <button class="btn primary small" @click="jumpAndPlay(p.path)">▶ 播放</button>
                     <button class="btn danger small" @click="delPull(p.path)">停止并删除</button>
