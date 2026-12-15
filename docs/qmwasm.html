@@ -1399,6 +1399,7 @@ async function demoProbeOrigin() {
       </div>
       <input type="file" accept="video/*,audio/*,.flv,.ts,.mkv,.mov,.mp4,.webm,.h264,.h265,.hevc,.mp3,.wav,.ogg,.aac" onchange="qmPlayAndProbeLocal(this.files[0])" style="color:#e2e8f0;font-size:13px;margin-bottom:10px" />
       <video id="qmLocalVideo" controls loop playsinline style="width:100%;max-height:280px;background:#000;border-radius:8px;display:block;margin-bottom:8px"></video>
+      <canvas id="qmLocalCanvas" width="640" height="360" style="width:100%;max-height:280px;background:#000;border-radius:8px;display:none;margin-bottom:8px;object-fit:contain"></canvas>
       <pre id="qmLocalProbe" style="margin:0;font-size:12px;color:#94a3b8;white-space:pre-wrap">支持 MP4 / WebM / MKV / MOV / 音频原生播放；上传 .h264 / .h265 / .ts / .flv 可自动调用 qmWasm.probeCodec 解析参数集</pre>
     </div>
 
@@ -1415,6 +1416,7 @@ ffmpeg -f lavfi -i testsrc=size=640x360:rate=25:duration=5 -c:v libx265 -preset 
 
   <script>
     let qmLocalObjURL = null;
+    let qmLocalMpegts = null;
     async function qmLoadOnlineSample(name) {
       const st = document.getElementById('qmLocalStat');
       st.textContent = '正在加载在线样本 ' + name + '...';
@@ -1430,30 +1432,84 @@ ffmpeg -f lavfi -i testsrc=size=640x360:rate=25:duration=5 -c:v libx265 -preset 
     }
     async function qmPlayAndProbeLocal(file) {
       if (!file) return;
+      if (qmLocalMpegts) { try { qmLocalMpegts.destroy(); } catch (_) {} qmLocalMpegts = null; }
       if (qmLocalObjURL) { URL.revokeObjectURL(qmLocalObjURL); qmLocalObjURL = null; }
       qmLocalObjURL = URL.createObjectURL(file);
+
       const v = document.getElementById('qmLocalVideo');
+      const cv = document.getElementById('qmLocalCanvas');
       const st = document.getElementById('qmLocalStat');
       const pre = document.getElementById('qmLocalProbe');
-      v.src = qmLocalObjURL;
-      v.play().catch(() => {});
+      const ext = (file.name.split('.').pop() || '').toLowerCase();
       st.textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
 
+      // 1. Render media according to format
+      if (ext === 'flv' || ext === 'ts') {
+        cv.style.display = 'none';
+        v.style.display = 'block';
+        v.pause(); v.removeAttribute('src'); v.load();
+        if (window.mpegts && mpegts.getFeatureList().mseLivePlayback) {
+          qmLocalMpegts = mpegts.createPlayer({ type: ext === 'ts' ? 'mpegts' : 'flv', isLive: false, url: qmLocalObjURL });
+          qmLocalMpegts.attachMediaElement(v);
+          qmLocalMpegts.load();
+          qmLocalMpegts.play();
+        } else {
+          v.src = qmLocalObjURL;
+        }
+      } else if (ext === 'h264' || ext === 'h265' || ext === 'hevc') {
+        v.pause(); v.removeAttribute('src'); v.load();
+        v.style.display = 'none';
+        cv.style.display = 'block';
+      } else {
+        cv.style.display = 'none';
+        v.style.display = 'block';
+        v.src = qmLocalObjURL;
+        v.play().catch(() => {});
+      }
+
+      // 2. Run qmwasm inspection (and WebCodecs decode for raw .h264/.h265)
       try {
         if (!window.qmWasm && typeof p2EnsureWasm === 'function') {
           pre.textContent = '正在初始化 qmwasm 运行时...';
           await p2EnsureWasm();
         }
         const slice = new Uint8Array(await file.slice(0, Math.min(file.size, 256 * 1024)).arrayBuffer());
-        const ext = (file.name.split('.').pop() || '').toLowerCase();
-        const hint = (ext === 'h265' || ext === 'hevc') ? 'h265' : (ext === 'h264' ? 'h264' : '');
-        if (window.qmWasm && typeof window.qmWasm.probeCodec === 'function') {
+        if (ext === 'flv' && window.qmWasm && typeof window.qmWasm.parseFLV === 'function') {
+          const tags = window.qmWasm.parseFLV(slice);
+          pre.textContent = `qmWasm.parseFLV 结果: 共解析 ${Array.isArray(tags) ? tags.length : 0} 个 FLV Tag（已通过 mpegts.js MSE 播放）`;
+        } else if (ext === 'ts' && window.qmWasm && typeof window.qmWasm.parseTS === 'function') {
+          const pkts = window.qmWasm.parseTS(slice);
+          pre.textContent = `qmWasm.parseTS 结果: 共解析 ${Array.isArray(pkts) ? pkts.length : 0} 个 MPEG-TS PES 包（已通过 mpegts.js MSE 播放）`;
+        } else if ((ext === 'h264' || ext === 'h265' || ext === 'hevc') && window.qmWasm && typeof window.qmWasm.probeCodec === 'function') {
+          const hint = (ext === 'h265' || ext === 'hevc') ? 'h265' : 'h264';
           const r = window.qmWasm.probeCodec(slice, hint);
           pre.textContent = `qmWasm.probeCodec 结果:\n` + JSON.stringify({
             codec: r.codec, webcodecs: r.webcodecs, isKey: r.isKey, nalCount: r.nalCount,
             hasVPS: !!r.vps, hasSPS: !!r.sps, hasPPS: !!r.pps,
             descriptionBytes: r.description ? r.description.length : 0
           }, null, 2);
+          // Decode first frame to canvas via WebCodecs if supported
+          if (window.VideoDecoder && r.webcodecs && r.description) {
+            const sup = await VideoDecoder.isConfigSupported({ codec: r.webcodecs, description: r.description });
+            if (sup && sup.supported) {
+              const ctx2d = cv.getContext('2d');
+              const dec = new VideoDecoder({
+                output: (frame) => {
+                  cv.width = frame.displayWidth; cv.height = frame.displayHeight;
+                  ctx2d.drawImage(frame, 0, 0);
+                  frame.close();
+                },
+                error: (e) => { pre.textContent += '\nWebCodecs 解码提示: ' + e.message; }
+              });
+              dec.configure({ codec: r.webcodecs, description: r.description });
+              const lp = window.qmWasm.annexBToLengthPrefixed(slice);
+              dec.decode(new EncodedVideoChunk({ type: 'key', timestamp: 0, data: lp }));
+              await dec.flush().catch(() => {});
+              dec.close();
+            } else {
+              pre.textContent += `\n(当前浏览器不支持 ${r.webcodecs} WebCodecs 硬件解码，仅展示 WASM 探测结果)`;
+            }
+          }
         } else {
           pre.textContent = `已加载本地文件: ${file.name} (${file.type || ext})`;
         }
