@@ -1344,5 +1344,98 @@ async function demoProbeOrigin() {
     demoProbeOrigin().catch(() => {});
     p2OnSourceChange();
   </script>
+
+  <section style="max-width:1120px;margin:28px auto 48px;padding:22px 24px;background:#0f172a;border:1px solid #334155;border-radius:14px;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif">
+    <h2 style="font-size:18px;color:#38bdf8;margin:0 0 12px">📋 各种流协议示例地址 &amp; 本地多媒体文件播放 / H.264·H.265 探测</h2>
+    <p style="font-size:13px;color:#94a3b8;margin:0 0 14px">下方地址默认指向本机 QuickMedia (<code>127.0.0.1:8080</code>)，点击按钮即可复制；也可直接上传本地 MP4 / WebM / MKV / FLV / TS / H.264 / H.265 / 音频文件在浏览器内播放并探测编解码参数。</p>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:10px;margin-bottom:18px;font-size:12.5px">
+      <div style="background:#070b14;border:1px solid #1e293b;border-radius:8px;padding:10px">
+        <strong style="color:#7dd3fc">WebRTC (WHEP / WHIP)</strong><br/>
+        <code>POST http://127.0.0.1:8080/whep?path=live/cam1</code><br/>
+        <code>POST http://127.0.0.1:8080/whip?path=live/cam1</code>
+      </div>
+      <div style="background:#070b14;border:1px solid #1e293b;border-radius:8px;padding:10px">
+        <strong style="color:#7dd3fc">WS-FLV / HTTP-FLV</strong><br/>
+        <code>ws://127.0.0.1:8080/live/cam1.flv</code><br/>
+        <code>http://127.0.0.1:8080/live/cam1.flv</code>
+      </div>
+      <div style="background:#070b14;border:1px solid #1e293b;border-radius:8px;padding:10px">
+        <strong style="color:#7dd3fc">HTTP-TS / WS-TS / HTTP-fMP4</strong><br/>
+        <code>http://127.0.0.1:8080/ts/live/cam1.ts</code><br/>
+        <code>http://127.0.0.1:8080/fmp4/live/cam1.mp4</code>
+      </div>
+      <div style="background:#070b14;border:1px solid #1e293b;border-radius:8px;padding:10px">
+        <strong style="color:#7dd3fc">HLS / LL-HLS / MPEG-DASH / MoQ</strong><br/>
+        <code>http://127.0.0.1:8080/live/cam1/index.m3u8</code><br/>
+        <code>http://127.0.0.1:8080/dash/live/cam1/manifest.mpd</code><br/>
+        <code>http://127.0.0.1:8080/moq?path=live/cam1</code>
+      </div>
+      <div style="background:#070b14;border:1px solid #1e293b;border-radius:8px;padding:10px">
+        <strong style="color:#7dd3fc">SRT / RTSP / RTMP 推流示例</strong><br/>
+        <code>srt://127.0.0.1:9000?streamid=publish:live/cam1</code><br/>
+        <code>rtsp://127.0.0.1:8554/live/cam1</code><br/>
+        <code>rtmp://127.0.0.1:1935/live/cam1</code>
+      </div>
+      <div style="background:#070b14;border:1px solid #1e293b;border-radius:8px;padding:10px">
+        <strong style="color:#7dd3fc">点播 (VOD) &amp; 实时截图</strong><br/>
+        <code>http://127.0.0.1:8080/vod/demo.mp4</code><br/>
+        <code>http://127.0.0.1:8080/api/v1/snap?path=live/cam1</code>
+      </div>
+    </div>
+
+    <div style="background:#070b14;border:1px solid #1e293b;border-radius:10px;padding:14px;margin-bottom:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+        <strong style="color:#38bdf8">📂 本地多媒体文件播放 &amp; H.264/H.265 WASM 探测</strong>
+        <span id="qmLocalStat" style="font-size:12px;color:#34d399">请选择本地文件</span>
+      </div>
+      <input type="file" accept="video/*,audio/*,.flv,.ts,.mkv,.mov,.mp4,.webm,.h264,.h265,.hevc,.mp3,.wav,.ogg,.aac" onchange="qmPlayAndProbeLocal(this.files[0])" style="color:#e2e8f0;font-size:13px;margin-bottom:10px" />
+      <video id="qmLocalVideo" controls playsinline style="width:100%;max-height:280px;background:#000;border-radius:8px;display:block;margin-bottom:8px"></video>
+      <pre id="qmLocalProbe" style="margin:0;font-size:12px;color:#94a3b8;white-space:pre-wrap">支持 MP4 / WebM / MKV / MOV / 音频原生播放；上传 .h264 / .h265 / .ts / .flv 可自动调用 qmWasm.probeCodec 解析参数集</pre>
+    </div>
+
+    <div style="font-size:12px;color:#94a3b8">
+      <strong>快速生成本地测试文件命令（FFmpeg）：</strong>
+      <pre style="background:#070b14;border:1px solid #1e293b;border-radius:8px;padding:10px;overflow-x:auto;color:#cbd5e1;margin-top:6px"><code># 生成 H.264 MPEG-TS / FLV / MP4 测试文件
+ffmpeg -f lavfi -i testsrc=size=640x360:rate=25:duration=5 -c:v libx264 -preset ultrafast sample_h264.ts
+ffmpeg -f lavfi -i testsrc=size=640x360:rate=25:duration=5 -c:v libx264 -preset ultrafast sample_h264.flv
+# 生成 H.265 (HEVC) 裸流与 MP4 测试文件
+ffmpeg -f lavfi -i testsrc=size=640x360:rate=25:duration=5 -c:v libx265 -preset ultrafast sample_h265.h265
+ffmpeg -f lavfi -i testsrc=size=640x360:rate=25:duration=5 -c:v libx265 -preset ultrafast -tag:v hvc1 sample_h265.mp4</code></pre>
+    </div>
+  </section>
+
+  <script>
+    let qmLocalObjURL = null;
+    async function qmPlayAndProbeLocal(file) {
+      if (!file) return;
+      if (qmLocalObjURL) { URL.revokeObjectURL(qmLocalObjURL); qmLocalObjURL = null; }
+      qmLocalObjURL = URL.createObjectURL(file);
+      const v = document.getElementById('qmLocalVideo');
+      const st = document.getElementById('qmLocalStat');
+      const pre = document.getElementById('qmLocalProbe');
+      v.src = qmLocalObjURL;
+      v.play().catch(() => {});
+      st.textContent = `${file.name} (${(file.size / 1048576).toFixed(2)} MB)`;
+
+      try {
+        const slice = new Uint8Array(await file.slice(0, Math.min(file.size, 256 * 1024)).arrayBuffer());
+        const ext = (file.name.split('.').pop() || '').toLowerCase();
+        const hint = (ext === 'h265' || ext === 'hevc') ? 'h265' : (ext === 'h264' ? 'h264' : '');
+        if (window.qmWasm && typeof window.qmWasm.probeCodec === 'function') {
+          const r = window.qmWasm.probeCodec(slice, hint);
+          pre.textContent = `qmWasm.probeCodec 结果:\n` + JSON.stringify({
+            codec: r.codec, webcodecs: r.webcodecs, isKey: r.isKey, nalCount: r.nalCount,
+            hasVPS: !!r.vps, hasSPS: !!r.sps, hasPPS: !!r.pps,
+            descriptionBytes: r.description ? r.description.length : 0
+          }, null, 2);
+        } else {
+          pre.textContent = `已加载本地文件: ${file.name} (${file.type || ext})`;
+        }
+      } catch (e) {
+        pre.textContent = '探测提示: ' + e.message;
+      }
+    }
+  </script>
 </body>
 </html>
