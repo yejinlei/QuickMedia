@@ -74,6 +74,39 @@ func MuxFLV(units []stream.Unit) []byte {
 	writer := container.NewFLVWriterAt(time.Unix(0, 0))
 	var out []byte
 	out = append(out, 'F', 'L', 'V', 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0, 0)
+	// Enhanced-FLV H.265 path: emit hvc1 SequenceStart (hvcC) followed by
+	// Enhanced-RTMP CodedFrames tags so H.265 units produce a valid Enhanced-FLV.
+	if streamTypeOf(units) == container.TSStreamTypeH265 {
+		anchor := anchorOf(units)
+		sentSeq := false
+		for _, u := range units {
+			if len(u.Payload) == 0 {
+				continue
+			}
+			tsMS := uint32(relTime(u.PTS, anchor).UnixMilli())
+			if !sentSeq {
+				pr := ProbeCodec(u.Payload, "h265")
+				if len(pr.Description) > 0 {
+					body := container.EncodeERTMPVideo(container.ERTMPVideoTag{
+						IsKey:      true,
+						PacketType: container.ERTMPPacketSequenceStart,
+						FourCC:     container.FourCCH265,
+						Payload:    pr.Description,
+					})
+					out = append(out, container.EncodeTag(0x09, tsMS, uint32(len(body)), body)...)
+					sentSeq = true
+				}
+			}
+			body := container.EncodeERTMPVideo(container.ERTMPVideoTag{
+				IsKey:      u.Key,
+				PacketType: container.ERTMPPacketCodedFrames,
+				FourCC:     container.FourCCH265,
+				Payload:    u.Payload,
+			})
+			out = append(out, container.EncodeTag(0x09, tsMS, uint32(len(body)), body)...)
+		}
+		return out
+	}
 	// H.264 carries no in-band SPS/PPS in a byte stream: the decoder needs the
 	// parameter sets out of band. A VideoEncoder's first key frame chunk is AVCC
 	// and contains the SPS and PPS NALs, so scan it and emit an AVC decoder

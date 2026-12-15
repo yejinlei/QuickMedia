@@ -89,6 +89,19 @@
     </div>
   </div>
 
+  <div class="player-card" style="margin-top:18px">
+    <div class="player-head">
+      <h3>📂 本地多媒体文件播放（支持 MP4 / WebM / MKV / MOV / FLV / TS / MP3 / WAV / OGG / AAC）</h3>
+      <span class="stat" id="st-local">请选择或拖放本地文件</span>
+    </div>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <input type="file" id="localFileInput" accept="video/*,audio/*,.flv,.ts,.mkv,.mov,.mp4,.webm,.ogg,.mp3,.wav,.aac,.flac" onchange="playLocalFile(this.files[0])" />
+      <button class="danger" onclick="stopLocalFile()">■ 停止本地播放</button>
+    </div>
+    <video id="v-local" controls playsinline style="height:300px"></video>
+    <div class="url-box" id="u-local">支持浏览器原生格式（MP4/WebM/MKV/MOV/音频）以及通过 MSE 播放本地 .flv / .ts 文件</div>
+  </div>
+
   <script>
     let pc = null, flvPlayers = {}, hlsPlayer = null;
 
@@ -199,6 +212,41 @@
         v.pause(); v.srcObject = null; v.removeAttribute('src'); v.load();
         document.getElementById('st-' + k).textContent = '已停止';
       });
+    }
+
+    let localPlayer = null, localObjURL = null;
+
+    function playLocalFile(file) {
+      if (!file) return;
+      stopLocalFile();
+      localObjURL = URL.createObjectURL(file);
+      const ext = (file.name.split('.').pop() || '').toLowerCase();
+      const v = document.getElementById('v-local');
+      const st = document.getElementById('st-local');
+      const info = document.getElementById('u-local');
+      info.textContent = `文件: ${file.name} | 大小: ${(file.size / 1048576).toFixed(2)} MB | 类型: ${file.type || ext}`;
+
+      if ((ext === 'flv' || ext === 'ts') && window.mpegts && mpegts.getFeatureList().mseLivePlayback) {
+        st.textContent = `MSE 加载 ${ext.toUpperCase()}...`;
+        localPlayer = mpegts.createPlayer({ type: ext === 'ts' ? 'mpegts' : 'flv', isLive: false, url: localObjURL });
+        localPlayer.attachMediaElement(v);
+        localPlayer.load();
+        localPlayer.play();
+        v.onplaying = () => { st.textContent = `正在播放 (${ext.toUpperCase()} MSE)`; };
+      } else {
+        st.textContent = '原生加载中...';
+        v.src = localObjURL;
+        v.play().catch(() => {});
+        v.onplaying = () => { st.textContent = `正在播放 (${v.videoWidth || 0}x${v.videoHeight || 0})`; };
+      }
+    }
+
+    function stopLocalFile() {
+      if (localPlayer) { localPlayer.destroy(); localPlayer = null; }
+      const v = document.getElementById('v-local');
+      v.pause(); v.removeAttribute('src'); v.load();
+      if (localObjURL) { URL.revokeObjectURL(localObjURL); localObjURL = null; }
+      document.getElementById('st-local').textContent = '已停止';
     }
 
     loadPaths();

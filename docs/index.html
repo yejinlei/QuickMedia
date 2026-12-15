@@ -615,6 +615,18 @@ go build -o quickmedia ./cmd/quickmedia
           <div class="qm-nb"><code>H.265 / AV1 / Opus</code> 是否可播取决于浏览器、MSE 与设备硬解。QuickMedia 已在 WebRTC (WHIP/WHEP) 接通 H.265（RFC 7798，尚未经真实浏览器端到端验证）；HLS 侧默认 MPEG-TS 变体只承载 H.264 视频，H.265/AV1 需服务端以 <code>-fmp4hls</code> 或 <code>-llhls</code> 启动。服务端不满足封装条件时卡片会显示具体错误，可换 H.264/AAC 流验证。</div>
         </div>
 
+        <div class="feat" style="padding:16px;margin-bottom:24px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+            <strong style="color:var(--accent)">📂 本地多媒体文件播放（MP4 / WebM / MKV / MOV / FLV / TS / 音频）</strong>
+            <span id="dst-local" style="font-size:12px;color:var(--green)">请选择本地文件</span>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+            <input type="file" accept="video/*,audio/*,.flv,.ts,.mkv,.mov,.mp4,.webm,.ogg,.mp3,.wav,.aac,.flac" onchange="demoPlayLocal(this.files[0])" style="color:var(--text);font-size:13px" />
+            <button class="btn btn-secondary" style="padding:6px 12px;font-size:12px" onclick="demoStopLocal()">■ 停止</button>
+          </div>
+          <video id="dv-local" controls playsinline style="width:100%;max-height:320px;background:#000;border-radius:8px"></video>
+        </div>
+
         <h2 style="font-size:18px;color:var(--accent);margin-bottom:12px">📡 如何推各种流（自动根据上方地址生成）</h2>
         <div class="doc" id="pushCmdsBox"></div>
       </div>
@@ -1245,6 +1257,32 @@ go build -o quickmedia ./cmd/quickmedia
         <pre><code>ffmpeg -re -stream_loop -1 -i input.mp4 -c:v libx264 -g 50 -c:a aac \\
   -f rtsp -rtsp_transport tcp rtsp://${host}:8554/${p}</code></pre>
       `;
+    }
+
+    let dLocalPlayer = null, dLocalURL = null;
+    function demoPlayLocal(file) {
+      if (!file) return;
+      demoStopLocal();
+      dLocalURL = URL.createObjectURL(file);
+      const ext = (file.name.split('.').pop() || '').toLowerCase();
+      const v = document.getElementById('dv-local');
+      const st = document.getElementById('dst-local');
+      if ((ext === 'flv' || ext === 'ts') && window.mpegts && mpegts.getFeatureList().mseLivePlayback) {
+        st.textContent = `MSE 加载 ${ext.toUpperCase()}...`;
+        dLocalPlayer = mpegts.createPlayer({ type: ext === 'ts' ? 'mpegts' : 'flv', isLive: false, url: dLocalURL });
+        dLocalPlayer.attachMediaElement(v); dLocalPlayer.load(); dLocalPlayer.play();
+        v.onplaying = () => st.textContent = `播放中 (${file.name})`;
+      } else {
+        v.src = dLocalURL; v.play().catch(() => {});
+        v.onplaying = () => st.textContent = `播放中 (${file.name}, ${v.videoWidth}x${v.videoHeight})`;
+      }
+    }
+    function demoStopLocal() {
+      if (dLocalPlayer) { dLocalPlayer.destroy(); dLocalPlayer = null; }
+      const v = document.getElementById('dv-local');
+      v.pause(); v.removeAttribute('src'); v.load();
+      if (dLocalURL) { URL.revokeObjectURL(dLocalURL); dLocalURL = null; }
+      document.getElementById('dst-local').textContent = '已停止';
     }
 
     const hash = location.hash.replace('#', '');
