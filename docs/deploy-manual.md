@@ -51,17 +51,19 @@ qm help
 qm self-update
 ```
 
-## 第 2 段：组件与集群
+## 第 2 步：组件与集群
 
-### 单机装一个组件
+### 单机安装任意组件
 
-任何注册组件都可独立安装，媒体服务与可观测组件平级。
+任何注册组件都可独立安装，媒体服务、管控平台、HTTPS 网关与可观测组件平级管理（注意 Go `flag` 参数写在子命令 `install` 之前）：
 
 ```bash
-qm component install quickmedia   -host 10.0.0.11 -user root -ssh-key ~/.ssh/id_ed25519
-qm component install prometheus   -host 10.0.0.11
-qm component install grafana      -host 10.0.0.11
-qm component install node_exporter -host 10.0.0.11
+qm component -host 10.0.0.11 -user root -ssh-key ~/.ssh/id_ed25519 install quickmedia
+qm component -host 10.0.0.11 -listen-port 8090 install qmconsole
+qm component -host 10.0.0.11 install caddy
+qm component -host 10.0.0.11 install prometheus
+qm component -host 10.0.0.11 install grafana
+qm component -host 10.0.0.11 install node_exporter
 ```
 
 组件注册表（`qm component install` 可用的名称）：
@@ -98,13 +100,32 @@ qm component install prometheus -host 10.0.0.11 -config ./my-prometheus.yml
 生命周期管理（启动 / 停止 / 重启 / 状态 / 升级 / 列表 / 卸载）：
 
 ```bash
-qm component status    qmconsole  -host 10.0.0.11
-qm component restart   qmconsole  -host 10.0.0.11
-qm component stop      qmconsole  -host 10.0.0.11
-qm component start     qmconsole  -host 10.0.0.11
-qm component upgrade   quickmedia -host 10.0.0.11
-qm component list                 -host 10.0.0.11
-qm component uninstall prometheus -host 10.0.0.11
+qm component -host 10.0.0.11 status    qmconsole
+qm component -host 10.0.0.11 restart   qmconsole
+qm component -host 10.0.0.11 stop      qmconsole
+qm component -host 10.0.0.11 start     qmconsole
+qm component -host 10.0.0.11 upgrade   quickmedia
+qm component -host 10.0.0.11 list
+qm component -host 10.0.0.11 uninstall prometheus
+```
+
+### 自动 HTTPS / WSS 网关（`caddy`）
+
+安装 `caddy` 后默认监听 `:8443` 并自动反代本机 `quickmedia (:8080)` 与 `qmconsole (:8090)`。生产环境绑定域名自动申请免费 Let's Encrypt 证书只需传入自定义 `Caddyfile`：
+
+```bash
+qm component -host 10.0.0.11 -config ./Caddyfile install caddy
+```
+
+示例 `Caddyfile`：
+
+```caddyfile
+media.yourdomain.com {
+    reverse_proxy 127.0.0.1:8080
+}
+console.yourdomain.com {
+    reverse_proxy 127.0.0.1:8090
+}
 ```
 
 ### 生成部署模板
