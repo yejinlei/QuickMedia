@@ -151,7 +151,7 @@ qm cluster destroy -f topology.yaml           # 卸载全部节点
 | `components.<id>.version` | 组件默认 | 固定组件版本 |
 | `components.<id>.config` | 生成的配置 | 替换生成的配置文件 |
 
-`components` 段按组件 ID（`quickmedia` / `prometheus` / `grafana` / `node_exporter`）逐项覆盖，未写出的项保持组件默认。这是 qm 对 tiup per-role 段的对应物：一处集中管理每个组件的安装与配置。
+`components` 段按组件 ID（`quickmedia` / `qmconsole` / `prometheus` / `grafana` / `node_exporter`）逐项覆盖，未写出的项保持组件默认，一处集中管理每个组件的安装与配置。
 
 ### 连接参数
 
