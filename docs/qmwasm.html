@@ -88,6 +88,59 @@
     <h1>Web播放器 (qmwasm) — 各协议与多媒体实战 Demo</h1>
     <p class="lead">按支持的流协议与多媒体格式分别提供<strong>可直接点击播放的在线真实流 / 样本</strong>以及<strong>可直接复制的开发代码</strong>。</p>
 
+    <!-- 0. RTSP (H.264 & H.265 / HEVC) -->
+    <section class="demo-card" style="border-color:rgba(56,189,248,0.45)">
+      <div class="demo-head">
+        <h2>0. RTSP 摄像头接入 (H.264 &amp; H.265 / HEVC) — 经 QuickMedia 转 Web 播放</h2>
+        <span class="badge" id="st-rtsp">就绪（支持一键拉取真实 RTSP 或直接试播 H.264/HEVC 样本）</span>
+      </div>
+      <div class="split">
+        <div>
+          <div class="row">
+            <input type="text" id="rtsp-qm" value="http://127.0.0.1:8080" placeholder="QuickMedia 服务地址 如 http://120.48.95.95:8080" />
+            <input type="text" id="rtsp-path" value="live/rtsp_cam" style="max-width:150px" placeholder="流路径" />
+          </div>
+          <div class="row">
+            <input type="text" id="rtsp-url" value="rtsp://admin:pass@192.168.1.100:554/h264/ch1/main/av_stream" placeholder="摄像头 rtsp:// 地址 (支持 H.264 / H.265)" />
+            <button onclick="playRTSPServer()">▶ 拉流并播放</button>
+          </div>
+          <div class="row">
+            <button onclick="playRTSPSample('h264')">▶ 离线试播 H.264 (qmwasm + WebCodecs)</button>
+            <button onclick="playRTSPSample('h265')">▶ 离线试播 H.265/HEVC (qmwasm + WebCodecs)</button>
+            <button class="stop" onclick="stopRTSP()">■ 停止</button>
+          </div>
+          <video id="v-rtsp" controls playsinline muted style="display:none"></video>
+          <canvas id="c-rtsp" width="640" height="360"></canvas>
+          <div class="hint">浏览器沙箱禁止直连 <code>rtsp://</code>：由 QuickMedia 零重编码拉流（<code>POST /api/v1/pulls</code>），再经 WS-FLV (含 Enhanced-FLV H.265) / <code>qmwasm</code> + WebCodecs 硬解渲染。</div>
+        </div>
+        <pre><code>// 第 1 步：通知 QuickMedia 拉取 RTSP 摄像头（支持 H.264 &amp; H.265/HEVC）
+await fetch('http://127.0.0.1:8080/api/v1/pulls', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    path: 'live/rtsp_cam',
+    source: 'rtsp://admin:pass@192.168.1.100:554/h264/ch1/main/av_stream'
+  })
+});
+
+// 第 2 步（方式 A：H.264 走 WS-FLV 低延迟播放）
+const player = mpegts.createPlayer({
+  type: 'flv', isLive: true,
+  url: 'ws://127.0.0.1:8080/live/rtsp_cam.flv'
+});
+player.attachMediaElement(video); player.load(); player.play();
+
+// 第 2 步（方式 B：H.264 / H.265 走 qmwasm + WebCodecs 硬解）
+const info = qmWasm.probeCodec(rawAnnexBBytes);
+// H.264 -> avc1.42c01e | H.265 -> hvc1.1.6.L93.B0
+const dec = new VideoDecoder({
+  output: frame => { ctx.drawImage(frame, 0, 0); frame.close(); },
+  error: console.error
+});
+dec.configure({ codec: info.webcodecs, description: info.description });</code></pre>
+      </div>
+    </section>
+
     <!-- 1. HLS -->
     <section class="demo-card">
       <div class="demo-head">
