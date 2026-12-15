@@ -21,7 +21,8 @@
   <a href="https://yejinlei.github.io/QuickMedia/qmwasm.html"><strong>🧩 qmwasm 实验室</strong></a> ·
   <a href="https://yejinlei.github.io/QuickMedia/user-manual.html"><strong>📖 用户手册</strong></a> ·
   <a href="https://yejinlei.github.io/QuickMedia/architecture.html"><strong>📐 架构手册</strong></a> ·
-  <a href="https://yejinlei.github.io/QuickMedia/deploy.html"><strong>🚀 部署工具 (qm)</strong></a>
+  <a href="https://yejinlei.github.io/QuickMedia/deploy.html"><strong>🚀 部署工具 (qm)</strong></a> ·
+  <a href="https://yejinlei.github.io/agent-media/"><strong>📚 音视频本体论</strong></a>
 </p>
 
 </div>
