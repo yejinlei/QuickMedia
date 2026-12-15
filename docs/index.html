@@ -289,13 +289,13 @@
         QuickMedia
       </a>
       <nav class="menu">
-        <button id="nav-home" class="active" onclick="showView('home')">主页</button>
+        <a id="nav-home" class="active" href="./index.html">主页</a>
         <div class="nav-drop">
           <button id="nav-server" type="button" style="border-color:var(--border);color:var(--text)">📡 媒体服务器(QuickMedia) ▾</button>
           <div class="nav-drop-menu">
-            <a id="nav-demo" href="#demo" onclick="showView('demo');return false;">🎬 播放 Demo &amp; 推流</a>
-            <a id="nav-user" href="#user" onclick="showView('user');return false;">📖 用户手册</a>
-            <a id="nav-arch" href="#arch" onclick="showView('arch');return false;">📐 架构手册</a>
+            <a id="nav-demo" href="./demo.html">🎬 播放 Demo &amp; 推流</a>
+            <a id="nav-user" href="./user-manual.html">📖 用户手册</a>
+            <a id="nav-arch" href="./architecture.html">📐 架构手册</a>
           </div>
         </div>
         <div class="nav-drop">
@@ -1481,11 +1481,10 @@ curl -o snap.jpg "${http}/api/v1/snap?path=${enc}"</code></pre>
     }
 
     const hash = location.hash.replace('#', '');
-    if (hash === 'user' || hash === 'arch' || hash === 'demo') {
-      showView(hash);
-    } else {
-      showView('home');
-    }
+    if (hash === 'user') location.replace('./user-manual.html');
+    else if (hash === 'arch') location.replace('./architecture.html');
+    else if (hash === 'demo') location.replace('./demo.html');
+    else showView('home');
   </script>
 </body>
 </html>
