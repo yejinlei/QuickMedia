@@ -6,42 +6,63 @@
 
 ```mermaid
 flowchart TB
-  OPS["运维本机<br/>qm CLI (SSH + systemd 编排)"]
+  OPS["🚀 运维本机 · qm CLI<br/>SSH 一键安装 / 升级 / 集群编排"]
 
-  subgraph GW["入口网关"]
-    CADDY["caddy<br/>自动 HTTPS / WSS (:443 / :8443)"]
+  subgraph CLIENT["浏览器与终端侧"]
+    WASM["🧩 qmwasm Web 播放器<br/>Go js/wasm 解复用 · MSE / WebCodecs 硬解"]
+  end
+
+  subgraph GW["入口网关层"]
+    CADDY["🔒 caddy 网关<br/>自动 HTTPS / WSS (:443 / :8443)"]
   end
 
   subgraph CTRL["管控层"]
-    CONSOLE["qmconsole<br/>Vue 3 + Go 管控平台 (:8090)"]
+    CONSOLE["🎛️ qmconsole (:8090)<br/>Vue 3 + Go 多集群管控平台"]
     DB[("SQLite / MySQL / TiDB")]
     CONSOLE --> DB
   end
 
   subgraph MEDIA["流媒体集群 (无中心 Peer Mesh)"]
-    QM1["quickmedia Node A<br/>HTTP :8080 · RTSP :8554 · RTMP :1935 · SRT :9000"]
-    QM2["quickmedia Node B<br/>HTTP :8080 · RTSP :8554 · RTMP :1935 · SRT :9000"]
-    QM1 <-->|"HTTP 心跳 & 按需二进制级联回源"| QM2
+    QM1["📡 quickmedia Node A<br/>HTTP :8080 · RTSP :8554 · RTMP :1935 · SRT :9000"]
+    QM2["📡 quickmedia Node B<br/>HTTP :8080 · RTSP :8554 · RTMP :1935 · SRT :9000"]
+    QM1 <-->|"HTTP 心跳 & 按需级联回源"| QM2
   end
 
   subgraph OBS["可观测栈"]
-    NE["node_exporter (:9100)<br/>主机 CPU / 内存 / 磁盘 / 网卡"]
-    PROM["prometheus (:9090)<br/>采集 /metrics"]
-    GRAF["grafana (:3000)<br/>内置 QuickMedia 仪表盘"]
+    NE["📊 node_exporter (:9100)<br/>主机 CPU / 内存 / 磁盘 / 网卡"]
+    PROM["📈 prometheus (:9090)<br/>指标采集"]
+    GRAF["📉 grafana (:3000)<br/>内置 QuickMedia 仪表盘"]
     PROM --> GRAF
   end
 
   OPS -.->|"qm component / cluster deploy"| GW
-  OPS -.->|"SSH 部署与生命周期管理"| CTRL
-  OPS -.->|"SSH 部署与生命周期管理"| MEDIA
-  OPS -.->|"SSH 部署与生命周期管理"| OBS
+  OPS -.->|"SSH 部署托管"| CTRL
+  OPS -.->|"SSH 部署托管"| MEDIA
+  OPS -.->|"SSH 部署托管"| OBS
 
+  WASM -->|"HTTPS / WSS 播放 & 管控访问"| CADDY
   CADDY -->|"反代管控 UI & API"| CONSOLE
   CADDY -->|"反代 FLV / TS / HLS / DASH / WHEP"| MEDIA
   CONSOLE -->|"多节点纳管 & 代理"| MEDIA
-  CONSOLE -.->|"采集主机资源"| NE
-  PROM -->|"抓取业务指标"| MEDIA
-  PROM -->|"抓取主机指标"| NE
+  CONSOLE -.->|"主机资源采集"| NE
+  PROM -->|"业务 /metrics"| MEDIA
+  PROM -->|"主机 /metrics"| NE
+
+  classDef ops fill:#0e7490,stroke:#22d3ee,color:#fff,stroke-width:2px
+  classDef client fill:#5b21b6,stroke:#a78bfa,color:#fff,stroke-width:2px
+  classDef gw fill:#b45309,stroke:#fbbf24,color:#fff,stroke-width:2px
+  classDef ctrl fill:#3730a3,stroke:#818cf8,color:#fff,stroke-width:2px
+  classDef media fill:#0369a1,stroke:#38bdf8,color:#fff,stroke-width:2px
+  classDef obs fill:#047857,stroke:#34d399,color:#fff,stroke-width:2px
+  classDef db fill:#1e293b,stroke:#94a3b8,color:#e2e8f0,stroke-width:1.5px
+
+  class OPS ops
+  class WASM client
+  class CADDY gw
+  class CONSOLE ctrl
+  class QM1,QM2 media
+  class NE,PROM,GRAF obs
+  class DB db
 ```
 
 ## 模型总览

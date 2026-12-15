@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>QuickMedia — 高性能多协议流媒体服务器</title>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
   <style>
     :root {
       --bg: #070b14; --bg2: #0f172a; --card: rgba(30, 41, 59, 0.72);
@@ -202,6 +203,73 @@
 
     <!-- 6 Core Capabilities -->
     <div class="sec-head">
+      <h2>全栈组件部署拓扑</h2>
+      <p>浏览器 <code>qmwasm</code> · 入口网关 <code>caddy</code> · 管控平台 <code>qmconsole</code> · 媒体集群 <code>quickmedia</code> · 可观测栈一体化协同</p>
+    </div>
+    <section class="card" style="margin-bottom:64px;padding:20px;background:#070b14">
+      <div class="mermaid" style="text-align:center;overflow-x:auto">
+flowchart TB
+  OPS["🚀 运维本机 · qm CLI&lt;br/&gt;SSH 一键安装 / 升级 / 集群编排"]
+
+  subgraph CLIENT["浏览器与终端侧"]
+    WASM["🧩 qmwasm Web 播放器&lt;br/&gt;Go js/wasm 解复用 · MSE / WebCodecs 硬解"]
+  end
+
+  subgraph GW["入口网关层"]
+    CADDY["🔒 caddy 网关&lt;br/&gt;自动 HTTPS / WSS (:443 / :8443)"]
+  end
+
+  subgraph CTRL["管控层"]
+    CONSOLE["🎛️ qmconsole (:8090)&lt;br/&gt;Vue 3 + Go 多集群管控平台"]
+    DB[("SQLite / MySQL / TiDB")]
+    CONSOLE --> DB
+  end
+
+  subgraph MEDIA["流媒体集群 (无中心 Peer Mesh)"]
+    QM1["📡 quickmedia Node A&lt;br/&gt;HTTP :8080 · RTSP :8554 · RTMP :1935 · SRT :9000"]
+    QM2["📡 quickmedia Node B&lt;br/&gt;HTTP :8080 · RTSP :8554 · RTMP :1935 · SRT :9000"]
+    QM1 &lt;--&gt;|"HTTP 心跳 &amp; 按需级联回源"| QM2
+  end
+
+  subgraph OBS["可观测栈"]
+    NE["📊 node_exporter (:9100)&lt;br/&gt;主机 CPU / 内存 / 磁盘 / 网卡"]
+    PROM["📈 prometheus (:9090)&lt;br/&gt;指标采集"]
+    GRAF["📉 grafana (:3000)&lt;br/&gt;内置 QuickMedia 仪表盘"]
+    PROM --> GRAF
+  end
+
+  OPS -.->|"qm deploy"| GW
+  OPS -.->|"SSH 托管"| CTRL
+  OPS -.->|"SSH 托管"| MEDIA
+  OPS -.->|"SSH 托管"| OBS
+
+  WASM -->|"HTTPS / WSS 播放 &amp; 管控"| CADDY
+  CADDY -->|"反代管控 UI &amp; API"| CONSOLE
+  CADDY -->|"反代 FLV / TS / HLS / DASH / WHEP"| MEDIA
+  CONSOLE -->|"多节点纳管 &amp; 代理"| MEDIA
+  CONSOLE -.->|"主机资源采集"| NE
+  PROM -->|"业务 /metrics"| MEDIA
+  PROM -->|"主机 /metrics"| NE
+
+  classDef ops fill:#0e7490,stroke:#22d3ee,color:#fff,stroke-width:2px
+  classDef client fill:#5b21b6,stroke:#a78bfa,color:#fff,stroke-width:2px
+  classDef gw fill:#b45309,stroke:#fbbf24,color:#fff,stroke-width:2px
+  classDef ctrl fill:#3730a3,stroke:#818cf8,color:#fff,stroke-width:2px
+  classDef media fill:#0369a1,stroke:#38bdf8,color:#fff,stroke-width:2px
+  classDef obs fill:#047857,stroke:#34d399,color:#fff,stroke-width:2px
+  classDef db fill:#1e293b,stroke:#94a3b8,color:#e2e8f0,stroke-width:1.5px
+
+  class OPS ops
+  class WASM client
+  class CADDY gw
+  class CONSOLE ctrl
+  class QM1,QM2 media
+  class NE,PROM,GRAF obs
+  class DB db
+      </div>
+    </section>
+
+    <div class="sec-head">
       <h2>核心技术特性</h2>
       <p>生产级稳定性与极致性能，开箱即用</p>
     </div>
@@ -248,6 +316,7 @@ cd console &amp;&amp; GOWORK=off CGO_ENABLED=0 go build -o qmconsole .
   <footer>QuickMedia · Apache-2.0 License · 高性能多协议流媒体平台</footer>
 
   <script>
+    if (window.mermaid) mermaid.initialize({ startOnLoad: true, theme: 'dark' });
     const hash = location.hash.replace('#', '');
     if (hash === 'user') location.replace('./user-manual.html');
     else if (hash === 'arch') location.replace('./architecture.html');
