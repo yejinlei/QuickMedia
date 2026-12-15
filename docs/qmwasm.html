@@ -97,15 +97,15 @@
       <div class="split">
         <div>
           <div class="row">
-            <input type="text" id="rtsp-qm" value="http://127.0.0.1:8080" placeholder="QuickMedia 服务地址 如 http://120.48.95.95:8080" />
-            <input type="text" id="rtsp-path" value="live/rtsp_cam" style="max-width:140px" placeholder="流路径" />
+            <input type="text" id="rtsp-qm" value="http://120.48.95.95:8080" placeholder="QuickMedia 服务地址 如 http://127.0.0.1:8080" />
+            <input type="text" id="rtsp-path" value="live/cam1" style="max-width:140px" placeholder="流路径" />
             <select id="rtsp-mode" style="background:#070b14;color:#fff;border:1px solid var(--border);border-radius:6px;padding:7px 8px;font-size:12.5px">
               <option value="flv">方式一：FLV 封装 (WS-FLV)</option>
               <option value="ts">方式二：MPEG-TS 封装 (WS-TS)</option>
             </select>
           </div>
           <div class="row">
-            <input type="text" id="rtsp-url" value="rtsp://admin:pass@192.168.1.100:554/h264/ch1/main/av_stream" placeholder="摄像头 rtsp:// 地址 (支持 H.264 / H.265)" />
+            <input type="text" id="rtsp-url" value="rtsp://120.48.95.95:8554/live/cam1" placeholder="真实 rtsp:// 地址 (支持 H.264 / H.265)" />
             <button onclick="playRTSPServer()">▶ 拉流并播放</button>
           </div>
           <div class="row">
