@@ -33,7 +33,66 @@ func main() {
 var api = js.ValueOf(map[string]any{
 	// version returns the QuickMedia version this wasm was built against.
 	"version": js.FuncOf(func(this js.Value, args []js.Value) any {
-		return "qmwasm@0.1.0 (quickmedia@v0.3.0)"
+		return "qmwasm@0.2.0 (quickmedia@v1.0.0 H.264/H.265)"
+	}),
+	// probeCodec inspects an H.264 or H.265 bitstream (Annex-B or AVCC/HVCC)
+	// and returns WebCodecs decoder config metadata:
+	//   { codec, webcodecs, isKey, nalCount, vps, sps, pps, description (avcC/hvcC) }
+	"probeCodec": js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return errObj("probeCodec: missing data argument")
+		}
+		data, err := jsBytes(args[0])
+		if err != "" {
+			return errObj(err)
+		}
+		hint := ""
+		if len(args) >= 2 && args[1].Type() == js.TypeString {
+			hint = args[1].String()
+		}
+		res := wasmexport.ProbeCodec(data, hint)
+		obj := js.Global().Get("Object").New()
+		obj.Set("codec", res.Codec)
+		obj.Set("webcodecs", res.WebCodecs)
+		obj.Set("isKey", res.IsKey)
+		obj.Set("nalCount", res.NALCount)
+		if len(res.VPS) > 0 {
+			obj.Set("vps", bytesToJS(res.VPS))
+		}
+		if len(res.SPS) > 0 {
+			obj.Set("sps", bytesToJS(res.SPS))
+		}
+		if len(res.PPS) > 0 {
+			obj.Set("pps", bytesToJS(res.PPS))
+		}
+		if len(res.Description) > 0 {
+			obj.Set("description", bytesToJS(res.Description))
+		}
+		return obj
+	}),
+	// annexBToLengthPrefixed converts Annex-B H.264/H.265 bytes to 4-byte
+	// length-prefixed (AVCC/HVCC) bytes for WebCodecs EncodedVideoChunk.
+	"annexBToLengthPrefixed": js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return errObj("annexBToLengthPrefixed: missing data argument")
+		}
+		data, err := jsBytes(args[0])
+		if err != "" {
+			return errObj(err)
+		}
+		return bytesToJS(wasmexport.AnnexBToLengthPrefixed(data))
+	}),
+	// lengthPrefixedToAnnexB converts 4-byte length-prefixed (AVCC/HVCC)
+	// H.264/H.265 bytes to Annex-B (0x00000001) for MPEG-TS muxing.
+	"lengthPrefixedToAnnexB": js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) < 1 {
+			return errObj("lengthPrefixedToAnnexB: missing data argument")
+		}
+		data, err := jsBytes(args[0])
+		if err != "" {
+			return errObj(err)
+		}
+		return bytesToJS(wasmexport.LengthPrefixedToAnnexB(data))
 	}),
 	// parseTS splits raw MPEG-TS bytes into 188-byte packets and extracts the
 	// PES payloads, returning them as an array of plain objects:
@@ -406,6 +465,15 @@ func errObj(msg string) js.Value {
 	o := js.Global().Get("Object").New()
 	o.Set("error", msg)
 	return o
+}
+
+// bytesToJS copies a Go byte slice into a JS Uint8Array.
+func bytesToJS(b []byte) js.Value {
+	arr := js.Global().Get("Uint8Array").New(len(b))
+	if len(b) > 0 {
+		js.CopyBytesToJS(arr, b)
+	}
+	return arr
 }
 
 // flvTypeName maps an FLV tag type byte to a readable name.
