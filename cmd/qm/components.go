@@ -499,7 +499,7 @@ func installComponentByID(cfg ConnConfig, id string, opts installOptions) error 
 // which tolerates any nesting depth.
 func unpackTarBinaryRemote(s *SSH, archivePath, binPath string) error {
 	extractDir := binPath + ".qm.x"
-	binary := filepath.Base(binPath)
+	binary := path.Base(binPath)
 	cmd := fmt.Sprintf(
 		`rm -rf %s && mkdir -p %s && tar -xzf %s -C %s && BIN=$(find %s -type f -name %s -print -quit) && test -n "$BIN" && chmod +x "$BIN" && mv -f "$BIN" %s && rm -rf %s %s`,
 		quote(extractDir), quote(extractDir), quote(archivePath), quote(extractDir),
