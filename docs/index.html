@@ -305,6 +305,7 @@
             <a href="./qmwasm.html">🧪 Demo页</a>
           </div>
         </div>
+        <a href="./deploy.html">🚀 部署工具(qm)</a>
         <a class="gh" href="https://github.com/yejinlei/QuickMedia" target="_blank">GitHub ↗</a>
       </nav>
     </div>
@@ -320,8 +321,9 @@
           专为<strong>浏览器超低延迟播放</strong>与<strong>广电弱网传输</strong>打造。内建 SRT、MPEG-TS、WebRTC、WS-FLV、LL-HLS、MoQ (`/moq`)、RTSP/RTMP 与 GB/T 28181 拉流全栈协议，支持多实例横向扩展、DVR 录像回放与热更新安全治理。
         </p>
         <div class="cta-row">
-          <button class="btn btn-primary" onclick="showView('user')">📘 阅读用户手册</button>
-          <button class="btn btn-secondary" onclick="showView('arch')">🏗️ 探索架构手册</button>
+          <a class="btn btn-primary" href="./user-manual.html">📘 阅读用户手册</a>
+          <a class="btn btn-secondary" href="./architecture.html">🏗️ 探索架构手册</a>
+          <a class="btn btn-secondary" href="./deploy.html">🚀 部署工具 (qm)</a>
         </div>
       </div>
 
@@ -387,34 +389,34 @@
       </div>
 
       <div class="scale">
-        <h2>一键部署（tiup 式两段）</h2>
-        <p class="lede">QuickMedia 提供与 TiDB tiup 相同的两段式一键安装：先装本机管理工具 <code>qm</code>（用 curl 一行即可），再由 <code>qm</code> 通过 SSH 把组件与集群部署到远端。组件和集群都走同一个注册表，<strong>可观测组件（prometheus / grafana / node_exporter）与媒体服务是平级一等公民</strong>，可独立安装。</p>
+        <h2>一键部署（qm）</h2>
+        <p class="lede">QuickMedia 提供官方轻量级部署工具 <code>qm</code>：一行命令即可在本机安装 <code>qm</code>，随后通过 SSH 将媒体服务与可观测组件一键部署到单机或多节点集群。<strong>可观测组件（Prometheus / Grafana / Node Exporter）与媒体服务平级托管</strong>，支持按需独立安装与统一编排。<a href="./deploy.html" style="color:var(--accent);margin-left:6px">查看完整部署手册 →</a></p>
 
         <div class="scale-cols">
           <div class="scale-card">
-            <h3>第 1 段：本机安装 qm（curl 一行）</h3>
+            <h3>第 1 步：本机安装 qm（curl 一行）</h3>
             <pre><code>curl -fsSL \
   https://raw.githubusercontent.com/yejinlei/quickmedia/main/install.sh \
   | bash</code></pre>
-            <p>安装到 <code>~/.local/bin</code>（macOS/Linux）或 <code>%USERPROFILE%\bin</code>（Windows Git Bash）。<code>qm self-update</code> 自更新，<code>qm version</code> 查看版本。</p>
+            <p>自动安装到 <code>~/.local/bin</code>（macOS/Linux）或 <code>%USERPROFILE%\bin</code>（Windows Git Bash）。支持 <code>qm self-update</code> 自更新与 <code>qm version</code> 版本查看。</p>
           </div>
           <div class="scale-card">
-            <h3>第 2 段：SSH 部署组件与集群</h3>
-            <pre><code># 单机装一个组件（媒体服务或可观测组件皆可）
+            <h3>第 2 步：SSH 部署组件与集群</h3>
+            <pre><code># 单机安装任意组件（媒体服务或可观测组件）
 qm component install quickmedia -host 10.0.0.11
 
-# 多节点集群：先出模板，改好再部署
+# 多节点集群：生成拓扑模板 -> 修改 -> 一键部署
 qm cluster template > topology.yaml
 qm cluster deploy -f topology.yaml
 qm cluster status -f topology.yaml</code></pre>
-            <p>节点靠 <code>-cluster-peers</code> 无中心互连（无 PD/TiKV 等价物），逐节点 scp 二进制 + systemd 托管 + 下发配置，比 tiup 更轻。模板里的 <code>components</code> 段可按组件自定义 <code>install_dir</code> / <code>data_dir</code> / <code>port</code> / <code>config</code>。</p>
+            <p>节点通过 <code>-cluster-peers</code> 无中心互联，逐节点分发二进制、下发配置并托管为 systemd 服务。拓扑模板支持按组件自定义 <code>install_dir</code> / <code>data_dir</code> / <code>port</code> / <code>config</code>。</p>
           </div>
         </div>
       </div>
 
       <div class="scale">
-        <h2>横向扩展与级联（类似 SRS 的级联，但实现不同）</h2>
-        <p class="lede">QuickMedia 支持多实例横向扩展与跨节点级联回源。与 SRS 的显式 origin/edge 角色 + SRT 级联不同，它是<strong>无中心的 Peer Mesh + 按需级联</strong>：目录即节点间 HTTP 心跳，无需 Redis/ZK/etcd。</p>
+        <h2>多实例横向扩展与按需级联</h2>
+        <p class="lede">QuickMedia 内置<strong>无中心 Peer Mesh + 按需级联回源</strong>架构：节点间通过轻量 HTTP 心跳自动维护流目录，无需 Redis / ZooKeeper / etcd 等外部协调组件，即可实现“任意节点推流、任意节点拉流”。</p>
 
         <div class="scale-cols">
           <div class="scale-card">
@@ -444,17 +446,17 @@ qm cluster status -f topology.yaml</code></pre>
         <div class="scale-table-wrap">
           <table class="scale-table">
             <thead>
-              <tr><th style="width:180px">维度</th><th>SRS</th><th>QuickMedia</th></tr>
+              <tr><th style="width:200px">集群能力维度</th><th>QuickMedia 实现机制</th></tr>
             </thead>
             <tbody>
-              <tr><td>拓扑模型</td><td>显式 origin/edge 角色，配置式</td><td>对等 mesh，无角色，自动发现</td></tr>
-              <tr><td>级联触发</td><td>配置 <code>origin</code> 后自动</td><td>播放请求按需触发（HTTP-FLV 预拉，其余懒拉）</td></tr>
-              <tr><td>级联传输</td><td>原生 SRT / RTMP</td><td>HTTP 上自定义二进制 Unit relay</td></tr>
-              <tr><td>单飞去重</td><td>有</td><td>有（singleflight per path）</td></tr>
-              <tr><td>源站 failover</td><td>有</td><td>有（<code>FindOrigins</code> 候选逐个试，仅起流阶段）</td></tr>
-              <tr><td>回环防护</td><td>有</td><td><code>X-QM-Visited</code> + MaxHops</td></tr>
-              <tr><td>空闲断连</td><td><code>idle_timeout</code></td><td><code>IdlePullTimeout</code> 15s</td></tr>
-              <tr><td>中心依赖</td><td>无</td><td>无</td></tr>
+              <tr><td>拓扑模型</td><td>无中心对等 Peer Mesh，无需区分 origin/edge 角色，自动发现</td></tr>
+              <tr><td>级联触发</td><td>播放请求按需触发（HTTP-FLV 预拉首帧更快，其余协议播放等待时懒拉）</td></tr>
+              <tr><td>级联传输</td><td>基于 HTTP 的自定义二进制 Unit Relay（&gt; 1 GB/s 吞吐）</td></tr>
+              <tr><td>防雪崩（Singleflight）</td><td>同路径 N 个边缘观众并发请求仅触发 1 路回源</td></tr>
+              <tr><td>多源 Failover</td><td><code>FindOrigins</code> 候选源站起流阶段自动逐个故障转移</td></tr>
+              <tr><td>回环防护</td><td><code>X-QM-Visited</code> 请求头 + <code>MaxHops</code> 跳数上限</td></tr>
+              <tr><td>空闲回收</td><td><code>IdlePullTimeout</code>（默认 15s）无观众自动断开释放带宽</td></tr>
+              <tr><td>外部依赖</td><td>零中心依赖（可选扩展 NATS / etcd Directory 接口）</td></tr>
             </tbody>
           </table>
         </div>

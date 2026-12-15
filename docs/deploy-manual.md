@@ -1,21 +1,21 @@
-# QuickMedia 一键部署手册（tiup 式两段）
+# QuickMedia 一键部署手册（qm）
 
-QuickMedia 提供与 TiDB tiup 相同的两段式一键安装模型。`qm` 是部署管理工具（类似 tiup），`install.sh` 是它的安装器。
+`qm` 是 QuickMedia 官方轻量级部署与运维管理工具，`install.sh` 负责本机安装 `qm`，随后即可通过 SSH 一键部署单机组件或多节点集群。
 
 ## 模型总览
 
 ```
-第 1 段  本机安装 qm
+第 1 步  本机安装 qm
         curl -fsSL .../install.sh | bash
 
-第 2 段  qm 通过 SSH 部署到远端
+第 2 步  qm 通过 SSH 部署到远端
         qm component install <name> -host <ip>     # 单机单组件
         qm cluster deploy -f topology.yaml         # 多节点集群
 
 配套     qm cluster template > topology.yaml       # 生成部署模板
 ```
 
-与 tiup 的差异：QuickMedia 集群无中心依赖（无 PD/TiKV 等价物），节点靠 `-cluster-peers` 互连，所以 `qm cluster deploy` 只需逐节点 scp 二进制 + 下发配置 + systemd 启动，比 TiDB 集群轻量。
+QuickMedia 集群采用无中心对等互联架构，节点通过 `-cluster-peers` 自动发现与级联回源，`qm cluster deploy` 仅需逐节点分发二进制、下发配置并注册 systemd 服务，极其轻量。
 
 ## 第 1 段：安装 qm
 
@@ -73,7 +73,7 @@ qm component install node_exporter -host 10.0.0.11
 | `grafana` | dl.grafana.com | 内置 QuickMedia 仪表盘 |
 | `node_exporter` | prometheus/node_exporter | 主机指标 |
 
-自定义安装与配置（参考 tiup 的组件参数，均可选）：
+自定义安装与配置（以下参数均可选）：
 
 ```bash
 # 把 prometheus 装到自定义目录，改用自定义端口
@@ -102,7 +102,7 @@ qm component uninstall prometheus -host 10.0.0.11
 
 ### 生成部署模板
 
-tiup 有 `cluster template`，qm 对应地提供 `qm cluster template`，输出一份可直接编辑的拓扑骨架（含两个示例节点、可观测栈与 `components` 段），改好后再部署：
+`qm cluster template` 可输出一份可直接编辑的拓扑骨架（含两个示例节点、可观测栈与 `components` 段），改好后再部署：
 
 ```bash
 qm cluster template > topology.yaml
