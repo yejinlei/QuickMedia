@@ -365,6 +365,7 @@ func run(c *Config) (runResult, error) {
 	var ctrlHandler http.Handler
 	serveCtrl := func(w http.ResponseWriter, r *http.Request) { ctrlHandler.ServeHTTP(w, r) }
 	mux.Handle("/api/v1/cluster", sec.AdminMiddleware(clusterHandler))
+	mux.Handle("/api/v1/cluster/drain", sec.AdminMiddleware(clusterHandler))
 	mux.Handle("/api/v1/pulls", sec.AdminMiddleware(http.HandlerFunc(pullMgr.handlePullsAPI)))
 	mux.Handle("/_cluster/", sec.AdminMiddleware(clusterHandler))
 	mux.Handle("/api/v1/", sec.AdminMiddleware(http.HandlerFunc(serveCtrl)))
