@@ -126,7 +126,35 @@
   <footer>QuickMedia · Apache-2.0 License · 高性能多协议流媒体服务器</footer>
 
   <script>
-    if (window.mermaid) mermaid.initialize({ startOnLoad: false, theme: 'dark' });
+    if (window.mermaid) mermaid.initialize({
+      startOnLoad: false,
+      theme: 'base',
+      themeVariables: {
+        darkMode: true,
+        background: '#070b14',
+        primaryColor: '#0369a1',
+        primaryTextColor: '#f8fafc',
+        primaryBorderColor: '#38bdf8',
+        secondaryColor: '#3730a3',
+        secondaryTextColor: '#f8fafc',
+        secondaryBorderColor: '#818cf8',
+        tertiaryColor: '#047857',
+        tertiaryTextColor: '#f8fafc',
+        tertiaryBorderColor: '#34d399',
+        lineColor: '#38bdf8',
+        textColor: '#e2e8f0',
+        clusterBkg: '#0f172a',
+        clusterBorder: '#475569',
+        actorBkg: '#1e3a8a',
+        actorBorder: '#38bdf8',
+        actorTextColor: '#ffffff',
+        signalColor: '#38bdf8',
+        signalTextColor: '#e2e8f0',
+        noteBkgColor: '#1e293b',
+        noteTextColor: '#fbbf24',
+        noteBorderColor: '#fbbf24'
+      }
+    });
     (async () => {
       const content = document.getElementById('docContent');
       const tocList = document.getElementById('tocList');
