@@ -107,6 +107,8 @@ type Config struct {
 	FMP4HLS bool
 	// NodeID and ClusterPeers enable horizontal multi-node cascade pull.
 	NodeID       string
+	NodeRole     string
+	NodeRegion   string
 	ClusterPeers string
 	// SecurityFile persists IP/Token security policies across restarts.
 	SecurityFile string
@@ -184,6 +186,8 @@ func LoadConfig() *Config {
 	flag.BoolVar(&c.LowLatencyHLS, "llhls", false, "enable Low-Latency HLS (fMP4/CMAF)")
 	flag.BoolVar(&c.FMP4HLS, "fmp4hls", false, "enable fragmented MP4 (CMAF 2.0) HLS segments")
 	flag.StringVar(&c.NodeID, "node-id", "", "unique cluster node ID (auto-generated if empty)")
+	flag.StringVar(&c.NodeRole, "role", "peer", "node role: peer|origin|edge|relay|worker")
+	flag.StringVar(&c.NodeRegion, "region", "default", "node region for region-affinity cascade routing (e.g. cn-shanghai)")
 	flag.StringVar(&c.ClusterPeers, "cluster-peers", "", "comma-separated peer HTTP addresses (e.g. 10.0.0.2:8080,10.0.0.3:8080)")
 	var configFile string
 	flag.StringVar(&configFile, "config", "", "optional JSON config file (see config.example.json)")
@@ -318,6 +322,8 @@ func run(c *Config) (runResult, error) {
 	cnode := cluster.NewNode(mgr, cluster.Config{
 		NodeID:          c.NodeID,
 		SelfAddr:        c.HTTPAddr,
+		Role:            c.NodeRole,
+		Region:          c.NodeRegion,
 		Peers:           peers,
 		IdlePullTimeout: 15 * time.Second,
 	})

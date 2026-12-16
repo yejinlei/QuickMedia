@@ -38,16 +38,22 @@ const (
 
 // NodeInfo describes one QuickMedia instance in the cluster.
 type NodeInfo struct {
-	NodeID    string    `json:"node_id"`
-	Addr      string    `json:"addr"` // HTTP base address, e.g. "127.0.0.1:8080"
-	Paths     []string  `json:"paths"`
-	UpdatedAt time.Time `json:"updated_at"`
+	NodeID      string    `json:"node_id"`
+	Addr        string    `json:"addr"` // HTTP base address, e.g. "127.0.0.1:8080"
+	Role        string    `json:"role,omitempty"`        // peer | origin | edge | relay | worker
+	Region      string    `json:"region,omitempty"`      // e.g. "cn-beijing", "default"
+	Draining    bool      `json:"draining,omitempty"`    // true when gracefully draining before restart/upgrade
+	Subscribers int       `json:"subscribers,omitempty"` // active subscriber load for load-aware routing
+	Paths       []string  `json:"paths"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // Config configures a cluster Node.
 type Config struct {
 	NodeID          string
 	SelfAddr        string
+	Role            string // peer (default) | origin | edge | relay | worker
+	Region          string // default: "default"
 	Peers           []string
 	Heartbeat       time.Duration
 	PeerTTL         time.Duration
@@ -64,6 +70,7 @@ type Node struct {
 	client *http.Client
 
 	mu       sync.RWMutex
+	draining bool
 	peers    map[string]NodeInfo // keyed by NodeID
 	pulling  map[string]*pullFlight
 	stopCh   chan struct{}
@@ -80,6 +87,12 @@ type pullFlight struct {
 func NewNode(mgr *path.Manager, cfg Config) *Node {
 	if cfg.NodeID == "" {
 		cfg.NodeID = fmt.Sprintf("node-%d", time.Now().UnixNano()%100000)
+	}
+	if cfg.Role == "" {
+		cfg.Role = "peer"
+	}
+	if cfg.Region == "" {
+		cfg.Region = "default"
 	}
 	if cfg.Heartbeat <= 0 {
 		cfg.Heartbeat = 2 * time.Second
@@ -137,6 +150,9 @@ func (n *Node) NodeID() string { return n.cfg.NodeID }
 
 // LocalPaths returns active published path names on this node.
 func (n *Node) LocalPaths() []string {
+	if n.mgr == nil {
+		return nil
+	}
 	ps := n.mgr.Paths()
 	out := make([]string, 0, len(ps))
 	for _, p := range ps {
@@ -147,13 +163,60 @@ func (n *Node) LocalPaths() []string {
 	return out
 }
 
+// Role returns the configured node role (peer|origin|edge|relay|worker).
+func (n *Node) Role() string { return n.cfg.Role }
+
+// Region returns the configured node region.
+func (n *Node) Region() string { return n.cfg.Region }
+
+// SetDraining toggles graceful drain mode so peers stop routing new pulls to this node.
+func (n *Node) SetDraining(v bool) {
+	n.mu.Lock()
+	n.draining = v
+	n.mu.Unlock()
+}
+
+// Draining reports whether this node is currently draining.
+func (n *Node) Draining() bool {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.draining
+}
+
+func roleRank(role string) int {
+	switch role {
+	case "origin":
+		return 0
+	case "relay":
+		return 1
+	case "", "peer":
+		return 2
+	case "edge":
+		return 3
+	case "worker":
+		return 4
+	default:
+		return 5
+	}
+}
+
 // SelfInfo returns this node's current directory snapshot.
 func (n *Node) SelfInfo() NodeInfo {
+	subs := 0
+	if n.mgr != nil {
+		for _, p := range n.mgr.Paths() {
+			subs += p.Subscribers
+		}
+	}
 	return NodeInfo{
-		NodeID:    n.cfg.NodeID,
-		Addr:      n.cfg.SelfAddr,
-		Paths:     n.LocalPaths(),
-		UpdatedAt: time.Now().UTC(),
+		NodeID:      n.cfg.NodeID,
+		Addr:        n.cfg.SelfAddr,
+		Role:        n.cfg.Role,
+		Region:      n.cfg.Region,
+		Draining:    n.Draining(),
+		Subscribers: subs,
+		Paths:       n.LocalPaths(),
+		UpdatedAt:   time.Now().UTC(),
 	}
 }
 
@@ -193,7 +256,7 @@ func (n *Node) FindOrigins(pathName string) []NodeInfo {
 	defer n.mu.RUnlock()
 	var out []NodeInfo
 	for _, p := range n.peers {
-		if now.Sub(p.UpdatedAt) > n.cfg.PeerTTL {
+		if now.Sub(p.UpdatedAt) > n.cfg.PeerTTL || p.Draining {
 			continue
 		}
 		for _, name := range p.Paths {
@@ -203,8 +266,21 @@ func (n *Node) FindOrigins(pathName string) []NodeInfo {
 			}
 		}
 	}
-	// Stable sort: freshest first, then NodeID for determinism.
+	// Priority: same region > role rank (origin > relay > peer > edge) > lower subscriber load > freshest > NodeID.
+	selfRegion := n.cfg.Region
 	sort.SliceStable(out, func(i, j int) bool {
+		ri := out[i].Region == selfRegion && selfRegion != ""
+		rj := out[j].Region == selfRegion && selfRegion != ""
+		if ri != rj {
+			return ri
+		}
+		ki, kj := roleRank(out[i].Role), roleRank(out[j].Role)
+		if ki != kj {
+			return ki < kj
+		}
+		if out[i].Subscribers != out[j].Subscribers {
+			return out[i].Subscribers < out[j].Subscribers
+		}
 		if out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
 			return out[i].NodeID < out[j].NodeID
 		}
@@ -252,7 +328,21 @@ func (n *Node) Handler() http.Handler {
 	mux.HandleFunc("/_cluster/heartbeat", n.handleHeartbeat)
 	mux.HandleFunc("/_cluster/pull", n.handlePull)
 	mux.HandleFunc("/api/v1/cluster", n.handleClusterAPI)
+	mux.HandleFunc("/api/v1/cluster/drain", n.handleDrain)
 	return mux
+}
+
+// handleDrain toggles graceful drain mode (POST /api/v1/cluster/drain?drain=true|false).
+func (n *Node) handleDrain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	v := r.URL.Query().Get("drain")
+	draining := v == "" || v == "1" || strings.EqualFold(v, "true")
+	n.SetDraining(draining)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(n.SelfInfo())
 }
 
 func (n *Node) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
