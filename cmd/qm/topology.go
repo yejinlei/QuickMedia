@@ -79,8 +79,18 @@ type Node struct {
 	SRTAddr  string `yaml:"srt_addr,omitempty"`
 	// NodeID is the cluster identity for this node.
 	NodeID string `yaml:"node_id,omitempty"`
+	// Role is the optional node role (peer|origin|edge|relay|worker).
+	Role string `yaml:"role,omitempty"`
+	// Region is the optional node region for region-affinity cascade routing.
+	Region string `yaml:"region,omitempty"`
 	// ClusterPeers lists peer addresses this node connects to.
 	ClusterPeers []string `yaml:"cluster_peers,omitempty"`
+	// WebhookURL & NoneReaderTimeout configure lifecycle callbacks and idle pull auto-stop.
+	WebhookURL        string `yaml:"webhook_url,omitempty"`
+	NoneReaderTimeout string `yaml:"none_reader_timeout,omitempty"`
+	// S3Endpoint & S3Bucket configure async MP4 recording archival to S3/OSS/MinIO.
+	S3Endpoint string `yaml:"s3_endpoint,omitempty"`
+	S3Bucket   string `yaml:"s3_bucket,omitempty"`
 	// LowLatency enables LL-HLS on this node.
 	LowLatency bool `yaml:"low_latency,omitempty"`
 	// FMP4 enables fragmented-MP4 HLS on this node (needed for H.265).
