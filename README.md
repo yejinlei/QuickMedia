@@ -77,6 +77,7 @@ flowchart LR
 | **`qmconsole`** | `Vue 3` + `Go` 单二进制 | 多集群流媒体管控平台（`go:embed` 内嵌前端，支持 **SQLite / MySQL / TiDB**），含 1/4/9 宫格分屏墙、WHIP 推流、RBAC/审计与 `node_exporter` 主机监控 | [📖 使用手册](https://yejinlei.github.io/QuickMedia/qmconsole-user.html) · [📐 架构手册](https://yejinlei.github.io/QuickMedia/qmconsole-arch.html) |
 | **`qmwasm`** | `Go js/wasm` | 浏览器内解复用 / 无损转封装 / H.264 & H.265 裸流探测引擎，结合 MSE / WebCodecs GPU 硬件解码 | [🧪 在线 Demo](https://yejinlei.github.io/QuickMedia/qmwasm.html) · [📐 架构手册](https://yejinlei.github.io/QuickMedia/qmwasm-arch.html) |
 | **`qm`** | `Go` SSH 编排工具 | 一键安装、升级与全生命周期托管 `quickmedia`、`qmconsole`、`caddy` (HTTPS/WSS 网关)、`prometheus`、`grafana`、`node_exporter` | [🚀 部署手册](https://yejinlei.github.io/QuickMedia/deploy.html) |
+| **`qm-mcp` & `qm-vision`** | `Go` AI / CV 边车 | 标准 **MCP Server**（让多模态 AI Agent 直接看实时画面、管流与集群排空）+ **视觉巡检 Worker**（黑屏/遮挡检测 + OpenAI-Compatible VLM 推理 + 自动触发事件录像） | `cmd/qm-mcp/` · `cmd/qm-vision/` |
 
 ---
 
