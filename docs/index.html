@@ -275,8 +275,8 @@ flowchart TB
     </div>
     <section class="feat-grid">
       <div class="feat"><div>⚡</div><h3>浏览器超低延迟</h3><p>WebRTC (WHIP/WHEP)、WS-FLV、HTTP-TS、HTTP-fMP4、LL-HLS、DASH 全覆盖，内置流级 AAC→Opus 转码。</p></div>
-      <div class="feat"><div>🌐</div><h3>无中心 Peer Mesh 集群</h3><p>任意节点推流、边缘按需级联回源；Singleflight 防雪崩、多源 Failover、防环路与 15s 空闲回收。</p></div>
-      <div class="feat"><div>📼</div><h3>MP4 录像与场景切分</h3><p>标准 faststart MP4 录像与 Range Seek 点播，KeyTap 零阻塞实时 JPEG 截图，ffmpeg 零重编码场景切分。</p></div>
+      <div class="feat"><div>🌐</div><h3>角色分层与优雅排空</h3><p>支持 <code>origin / edge / relay / worker</code> 角色、<code>-region</code> 地域亲和、负载感知选源与零中断 <code>/api/v1/cluster/drain</code>。</p></div>
+      <div class="feat"><div>🤖</div><h3>AI Agent (MCP) &amp; 机器视觉</h3><p>内置 <code>qm-mcp</code> 多模态 MCP Server（Agent 直接看实时画面与管集群）及 <code>qm-vision</code> 黑屏巡检与 VLM 自动录像。</p></div>
       <div class="feat"><div>📊</div><h3>主机与业务全栈可观测</h3><p>集成 <code>node_exporter</code> 主机资源监控 + 业务 Prometheus 指标 + 背压精准归因 + Grafana 一键仪表盘。</p></div>
       <div class="feat"><div>🛡️</div><h3>热更新安全治理</h3><p>统一覆盖 HTTP 出口与 SRT 入口，支持推拉流 Token 白名单、IP/CIDR 黑白名单热生效与持久化落盘。</p></div>
       <div class="feat"><div>💾</div><h3>磁盘配额自动修剪</h3><p>按字节与文件数双上限 oldest-first 自动清理旧录像与 HLS 分片，内置 60s 活跃文件保护窗口。</p></div>
