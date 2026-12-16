@@ -1133,3 +1133,27 @@ decoder.decode(new EncodedVideoChunk({
   data: chunkData,
 }));
 ```
+
+
+---
+
+## 节点角色、地域亲和与优雅排空命令
+
+```bash
+# 源站节点（北京区）
+./quickmedia -node-id node-a -role origin -region cn-beijing \
+  -http :8080 -rtsp :8554 -cluster-peers 10.0.0.12:8080
+
+# 边缘分发节点（北京区，优先回源同区 origin）
+./quickmedia -node-id node-b -role edge -region cn-beijing \
+  -http :8080 -rtsp :8554 -cluster-peers 10.0.0.11:8080
+
+# 查看集群节点角色、地域与排空状态
+curl http://127.0.0.1:8080/api/v1/cluster
+
+# 滚动升级前开启优雅排空（集群立即停止向该节点调度新回源）
+curl -X POST "http://127.0.0.1:8080/api/v1/cluster/drain?drain=true"
+
+# 维护完成后恢复服务
+curl -X POST "http://127.0.0.1:8080/api/v1/cluster/drain?drain=false"
+```

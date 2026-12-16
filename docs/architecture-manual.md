@@ -645,3 +645,21 @@ flowchart LR
 | `BenchmarkFanout500Subscribers`（1 推 → 500 订阅） | `5,171 ns/op`（~193,000 帧/秒） | `4 allocs/op`（Payload 经对象池复制，非共享零拷贝） |
 | `BenchmarkTSPassthrough100Subscribers`（TS 透传 100 路） | `8,155 ns/op` | **`0 B/op, 0 allocs/op`** |
 | `BenchmarkClusterWireUnitRoundTrip`（跨节点 4KB Unit 编解码） | `3,877 ns/op`（> 1 GB/s 单核） | `7 allocs/op` |
+
+
+---
+
+## 节点角色分层、地域亲和与优雅排空
+
+QuickMedia 集群默认以无中心对等 `peer` 模式运行，同时支持通过 `-role` 与 `-region` 实现生产级职责分层与就近回源：
+
+| 角色 (`-role`) | 定位 | 选源优先级 | 适用场景 |
+| :--- | :--- | :---: | :--- |
+| **`origin`** | 源站 / 接入节点 | 1（最高） | 承接推流与持久拉流，不直接暴露给海量公网观众 |
+| **`relay`** | 区域汇聚中继 | 2 | 跨地域汇聚回源，支撑百节点级扩展 |
+| **`peer`** | 对等节点（默认） | 3 | 2–30 节点零配置互联 |
+| **`edge`** | 边缘分发节点 | 4 | 面向海量观众拉流，按需向 `origin`/`relay` 回源 |
+| **`worker`** | 旁路处理节点 | 5 | 专注 MP4 录像、SceneCut 场景切分与 KeyTap 抽帧 |
+
+- **智能选源（`FindOrigins`）**：自动剔除 `draining` 节点 → **同 `-region` 亲和优先** → **角色优先级** → **最低观众负载（`subscribers`）** → 最新心跳。
+- **优雅排空（Graceful Drain）**：升级或维护前调用 `POST /api/v1/cluster/drain?drain=true`（恢复传 `drain=false`），节点立即通过心跳通知集群停止向其调度新回源，实现滚动升级零中断。
