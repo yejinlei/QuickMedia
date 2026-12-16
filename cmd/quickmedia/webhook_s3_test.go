@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/yejinlei/quickmedia/kernel/path"
+	"github.com/yejinlei/quickmedia/kernel/pull"
 	"github.com/yejinlei/quickmedia/kernel/stream"
 )
 
@@ -33,7 +34,7 @@ func TestWebhookNoneReaderTimeoutAndAutoStop(t *testing.T) {
 	defer srv.Close()
 
 	mgr := path.NewManager(path.Config{})
-	pub, err := mgr.Publish("live/idle1", []stream.Track{{ID: 1, Codec: "h264", Kind: stream.KindVideo}})
+	pub, err := pull.NewPublisher(context.Background(), mgr, "live/idle1", "test://idle1", []stream.Track{{ID: 1, Codec: "h264", Kind: stream.KindVideo}})
 	if err != nil {
 		t.Fatalf("publish: %v", err)
 	}

@@ -360,6 +360,8 @@ func run(c *Config) (runResult, error) {
 	}
 
 	pullMgr := NewPullProxyManager(mgr)
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	defer bgCancel()
 	webhook := NewWebhookDispatcher(WebhookConfig{
 		URL:               c.WebhookURL,
 		Secret:            c.WebhookSecret,
@@ -367,9 +369,9 @@ func run(c *Config) (runResult, error) {
 		NoneReaderTimeout: c.NoneReaderTimeout,
 		AutoStopPull:      c.AutoStopPull,
 	}, func(pathName string) {
-		_ = pullMgr.Stop(pathName)
+		pullMgr.Remove(pathName)
 	})
-	webhook.Start(ctx, mgr)
+	webhook.Start(bgCtx, mgr)
 
 	s3Archiver := NewS3Archiver(c.RecDir, S3Config{
 		Endpoint:    c.S3Endpoint,
@@ -382,7 +384,7 @@ func run(c *Config) (runResult, error) {
 	}, func(fileName, remoteURL string, size int64) {
 		webhook.Emit("on_record_mp4", fileName, map[string]any{"url": remoteURL, "size": size})
 	})
-	s3Archiver.Start(ctx)
+	s3Archiver.Start(bgCtx)
 	flvServer := hhttpflv.NewServer(mgr)
 	flvHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".flv")
