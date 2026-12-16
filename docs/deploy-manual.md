@@ -136,6 +136,8 @@ qm component -host 10.0.0.11 install node_exporter
 | `quickmedia` | 本项目 GitHub release | 媒体服务二进制 |
 | `qmconsole` | 本项目 GitHub release | Vue 3 + Go 多集群管控平台（支持 SQLite / MySQL / TiDB） |
 | `caddy` | caddyserver/caddy | 自动 HTTPS / WSS 反向代理网关（一键解决浏览器 Mixed Content 与 WebRTC 推流 HTTPS 要求） |
+| `qm-vision` | 本项目 GitHub release | 机器视觉巡检（黑屏/遮挡检测）& OpenAI-Compatible VLM 推理 Worker |
+| `qm-mcp` | 本项目 GitHub release | 标准多模态 MCP Server（供 AI Agent 直接看实时画面、管流与排空节点） |
 | `prometheus` | prometheus/prometheus | 抓取各节点 `/metrics` |
 | `grafana` | dl.grafana.com | 内置 QuickMedia 仪表盘 |
 | `node_exporter` | prometheus/node_exporter | 主机指标 |

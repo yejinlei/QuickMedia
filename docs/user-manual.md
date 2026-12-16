@@ -1157,3 +1157,36 @@ curl -X POST "http://127.0.0.1:8080/api/v1/cluster/drain?drain=true"
 # 维护完成后恢复服务
 curl -X POST "http://127.0.0.1:8080/api/v1/cluster/drain?drain=false"
 ```
+
+
+---
+
+## AI Agent (`qm-mcp`) 与机器视觉巡检 (`qm-vision`)
+
+### 1. 接入 AI Agent（标准 MCP Server）
+通过 `qm component -host <ip> install qm-mcp` 安装，或本机编译 `go build ./cmd/qm-mcp`，在 Claude / Cursor / Antigravity MCP 配置中添加：
+
+```json
+{
+  "mcpServers": {
+    "quickmedia": {
+      "command": "/opt/quickmedia/qm-mcp",
+      "args": ["-endpoint", "http://127.0.0.1:8080"]
+    }
+  }
+}
+```
+支持工具：`qm_list_streams`、`qm_snapshot`（原生 `image/jpeg` 多模态画面返回）、`qm_pull_stream`、`qm_cluster_status`、`qm_drain_node`、`qm_scenecut`。
+
+### 2. 部署机器视觉巡检 Worker（`qm-vision`）
+推荐部署在 `-role worker` 节点上，与直播主路径隔离：
+
+```bash
+# 一键安装
+qm component -host 10.0.0.13 install qm-vision
+
+# 零 GPU 黑屏/遮挡巡检 + 接入本地 Ollama / Qwen-VL / GPT-4o 异常自动录像
+./qm-vision -quickmedia http://10.0.0.11:8080 -paths live/cam1,live/cam2 \
+  -interval 5s -auto-record \
+  -vlm-url http://127.0.0.1:11434/v1/chat/completions -vlm-model qwen2.5vl
+```

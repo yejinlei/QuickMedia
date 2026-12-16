@@ -139,6 +139,61 @@ WantedBy=multi-user.target
 `, ctx.BinPath, port, ctx.DataDir))
 		},
 	},
+	"qm-vision": {
+		ID:   "qm-vision",
+		Desc: "QuickMedia CV quality inspection & VLM inference worker",
+		Source: Source{
+			Kind:  "github",
+			Repo:  "yejinlei/quickmedia",
+			Asset: "qm-vision-*",
+		},
+		BinPath: "/opt/quickmedia/qm-vision",
+		Setup: func(s *SSH, ctx *ComponentContext) error {
+			return nil
+		},
+		Unit: func(ctx *ComponentContext) []byte {
+			return []byte(fmt.Sprintf(`[Unit]
+Description=QuickMedia Vision & VLM Worker (qm-vision)
+After=network-online.target quickmedia.service
+
+[Service]
+Type=simple
+ExecStart=%s -quickmedia http://127.0.0.1:8080 -paths live/cam1 -interval 5s
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+`, ctx.BinPath))
+		},
+	},
+	"qm-mcp": {
+		ID:   "qm-mcp",
+		Desc: "QuickMedia multimodal MCP Server for AI Agents",
+		Source: Source{
+			Kind:  "github",
+			Repo:  "yejinlei/quickmedia",
+			Asset: "qm-mcp-*",
+		},
+		BinPath: "/opt/quickmedia/qm-mcp",
+		Setup: func(s *SSH, ctx *ComponentContext) error {
+			return nil
+		},
+		Unit: func(ctx *ComponentContext) []byte {
+			return []byte(fmt.Sprintf(`[Unit]
+Description=QuickMedia MCP Binary (stdio, invoked by AI Agent clients)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+`))
+		},
+	},
 	"caddy": {
 		ID:   "caddy",
 		Desc: "Caddy automatic HTTPS/WSS reverse proxy gateway",
