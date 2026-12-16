@@ -106,9 +106,20 @@ type Config struct {
 	// the muxer refuses.
 	FMP4HLS bool
 	// NodeID and ClusterPeers enable horizontal multi-node cascade pull.
-	NodeID       string
-	NodeRole     string
-	NodeRegion   string
+	NodeID            string
+	NodeRole          string
+	NodeRegion        string
+	WebhookURL        string
+	WebhookSecret     string
+	NoneReaderTimeout time.Duration
+	AutoStopPull      bool
+	S3Endpoint        string
+	S3Bucket          string
+	S3Region          string
+	S3AccessKey       string
+	S3SecretKey       string
+	S3Prefix          string
+	S3DeleteLocal     bool
 	ClusterPeers string
 	// SecurityFile persists IP/Token security policies across restarts.
 	SecurityFile string
@@ -188,6 +199,17 @@ func LoadConfig() *Config {
 	flag.StringVar(&c.NodeID, "node-id", "", "unique cluster node ID (auto-generated if empty)")
 	flag.StringVar(&c.NodeRole, "role", "peer", "node role: peer|origin|edge|relay|worker")
 	flag.StringVar(&c.NodeRegion, "region", "default", "node region for region-affinity cascade routing (e.g. cn-shanghai)")
+	flag.StringVar(&c.WebhookURL, "webhook-url", "", "HTTP POST callback URL for lifecycle events (on_publish, on_unpublish, on_stream_none_reader, on_record_mp4)")
+	flag.StringVar(&c.WebhookSecret, "webhook-secret", "", "optional HMAC-SHA256 secret for X-QM-Signature webhook header")
+	flag.DurationVar(&c.NoneReaderTimeout, "none-reader-timeout", 0, "idle timeout with 0 subscribers before firing on_stream_none_reader / auto-stopping pull (e.g. 30s; 0 disables)")
+	flag.BoolVar(&c.AutoStopPull, "auto-stop-pull", true, "automatically stop upstream pull proxy when -none-reader-timeout triggers")
+	flag.StringVar(&c.S3Endpoint, "s3-endpoint", "", "S3/OSS/MinIO endpoint for async MP4 archival (e.g. http://127.0.0.1:9000)")
+	flag.StringVar(&c.S3Bucket, "s3-bucket", "", "S3/OSS bucket name for MP4 archival")
+	flag.StringVar(&c.S3Region, "s3-region", "us-east-1", "S3/OSS region")
+	flag.StringVar(&c.S3AccessKey, "s3-access-key", "", "S3/OSS access key")
+	flag.StringVar(&c.S3SecretKey, "s3-secret-key", "", "S3/OSS secret key")
+	flag.StringVar(&c.S3Prefix, "s3-prefix", "quickmedia/", "S3/OSS object key prefix")
+	flag.BoolVar(&c.S3DeleteLocal, "s3-delete-local", false, "delete local MP4 file after successful S3/OSS upload")
 	flag.StringVar(&c.ClusterPeers, "cluster-peers", "", "comma-separated peer HTTP addresses (e.g. 10.0.0.2:8080,10.0.0.3:8080)")
 	var configFile string
 	flag.StringVar(&configFile, "config", "", "optional JSON config file (see config.example.json)")
@@ -338,6 +360,29 @@ func run(c *Config) (runResult, error) {
 	}
 
 	pullMgr := NewPullProxyManager(mgr)
+	webhook := NewWebhookDispatcher(WebhookConfig{
+		URL:               c.WebhookURL,
+		Secret:            c.WebhookSecret,
+		NodeID:            c.NodeID,
+		NoneReaderTimeout: c.NoneReaderTimeout,
+		AutoStopPull:      c.AutoStopPull,
+	}, func(pathName string) {
+		_ = pullMgr.Stop(pathName)
+	})
+	webhook.Start(ctx, mgr)
+
+	s3Archiver := NewS3Archiver(c.RecDir, S3Config{
+		Endpoint:    c.S3Endpoint,
+		Bucket:      c.S3Bucket,
+		Region:      c.S3Region,
+		AccessKey:   c.S3AccessKey,
+		SecretKey:   c.S3SecretKey,
+		Prefix:      c.S3Prefix,
+		DeleteLocal: c.S3DeleteLocal,
+	}, func(fileName, remoteURL string, size int64) {
+		webhook.Emit("on_record_mp4", fileName, map[string]any{"url": remoteURL, "size": size})
+	})
+	s3Archiver.Start(ctx)
 	flvServer := hhttpflv.NewServer(mgr)
 	flvHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".flv")

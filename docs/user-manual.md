@@ -1190,3 +1190,32 @@ qm component -host 10.0.0.13 install qm-vision
   -interval 5s -auto-record \
   -vlm-url http://127.0.0.1:11434/v1/chat/completions -vlm-model qwen2.5vl
 ```
+
+
+---
+
+## Webhook 事件总线、无人观看自动停流与 S3/OSS 云端归档
+
+### 1. Webhook 事件回调与无人观看超时自动停流
+```bash
+# 无人观看 30s 自动触发 on_stream_none_reader 并停止上游拉流代理
+./quickmedia \
+  -webhook-url http://127.0.0.1:9999/hooks/quickmedia \
+  -webhook-secret my-hmac-secret \
+  -none-reader-timeout 30s \
+  -auto-stop-pull=true
+```
+支持事件：`on_publish`、`on_unpublish`、`on_stream_none_reader`、`on_record_mp4`（配置 `-webhook-secret` 时请求头自动携带 `X-QM-Signature: sha256=...`）。
+
+### 2. S3 / 阿里云 OSS / MinIO 异步录像归档（纯 Go SigV4）
+```bash
+# 录像完成后自动异步上传至 S3/OSS/MinIO，上传成功后可选删除本地文件并触发 on_record_mp4 回调
+./quickmedia -recdir ./recordings \
+  -s3-endpoint https://oss-cn-beijing.aliyuncs.com \
+  -s3-bucket my-media-bucket \
+  -s3-region cn-beijing \
+  -s3-access-key AKIA... \
+  -s3-secret-key ... \
+  -s3-prefix quickmedia/ \
+  -s3-delete-local=true
+```
