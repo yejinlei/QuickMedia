@@ -57,6 +57,7 @@
             </option>
           </select>
           <button class="btn ghost small" @click="refreshCurrentTab">↻ 刷新</button>
+          <button class="btn primary small" @click="agentOpen = !agentOpen">🤖 AI 助手</button>
         </div>
       </header>
 
@@ -332,6 +333,39 @@
         </section>
       </div>
     </div>
+
+    <!-- AI Agent Slide-over Drawer (inspired by solargis_poc command-driven Agent) -->
+    <aside v-if="agentOpen" class="agent-drawer">
+      <div class="agent-head">
+        <strong>🤖 QuickMedia AI 运维助手</strong>
+        <div class="btn-group">
+          <button class="btn ghost small" @click="agentShowCfg = !agentShowCfg">⚙️</button>
+          <button class="btn ghost small" @click="agentOpen = false">✕</button>
+        </div>
+      </div>
+      <div v-if="agentShowCfg" class="agent-cfg">
+        <input v-model="agentCfg.llm_url" placeholder="可选 LLM URL (如 https://api.openai.com/v1/chat/completions)" />
+        <input v-model="agentCfg.model" placeholder="模型名 (如 gpt-4o-mini / qwen2.5)" />
+        <input v-model="agentCfg.llm_key" type="password" placeholder="API Key (留空则使用内置本地意图模式)" />
+      </div>
+      <div class="agent-chips">
+        <button v-for="q in ['巡检集群', '查看在线流', '播放 live/cam1', '给 live/cam1 截图', '查看告警']" :key="q" class="chip" @click="sendAgentMsg(q)">{{ q }}</button>
+      </div>
+      <div class="agent-msgs">
+        <div v-for="(m, idx) in agentMsgs" :key="idx" class="agent-msg" :class="m.role">
+          <div class="agent-bubble">
+            <div style="white-space:pre-wrap">{{ m.text }}</div>
+            <div v-if="m.tools?.length" class="agent-tools">
+              <span v-for="(t, ti) in m.tools" :key="ti" class="tag ok">🔧 {{ t.tool }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <form class="agent-input" @submit.prevent="sendAgentMsg(agentInput)">
+        <input v-model="agentInput" placeholder="输入运维指令，如：播放 live/cam1 或 拉流 rtsp://..." :disabled="agentBusy" />
+        <button class="btn primary small" type="submit" :disabled="agentBusy">{{ agentBusy ? '…' : '发送' }}</button>
+      </form>
+    </aside>
   </div>
 </template>
 
@@ -405,6 +439,55 @@ const whipActive = ref(false)
 const whipVideoRef = ref<HTMLVideoElement | null>(null)
 let whipPC: RTCPeerConnection | null = null
 let whipStream: MediaStream | null = null
+
+// AI Agent Drawer
+const agentOpen = ref(false)
+const agentShowCfg = ref(false)
+const agentBusy = ref(false)
+const agentInput = ref('')
+const agentCfg = ref({ llm_url: '', llm_key: '', model: 'gpt-4o-mini' })
+const agentMsgs = ref<Array<{ role: 'user' | 'assistant'; text: string; tools?: any[] }>>([
+  { role: 'assistant', text: '你好！我是 QuickMedia AI 运维助手，支持巡检集群、查流、直接驱动分屏墙播放、抓拍截图、创建 RTSP 拉流与节点排空。' }
+])
+
+async function sendAgentMsg(text: string) {
+  const q = text.trim()
+  if (!q || agentBusy.value) return
+  agentMsgs.value.push({ role: 'user', text: q })
+  agentInput.value = ''
+  agentBusy.value = true
+  try {
+    const res = await apiFetch<any>('/api/agent/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: q,
+        node_id: selectedNodeId.value,
+        llm_url: agentCfg.value.llm_url,
+        llm_key: agentCfg.value.llm_key,
+        model: agentCfg.value.model
+      })
+    })
+    agentMsgs.value.push({ role: 'assistant', text: res.reply || '已完成', tools: res.tool_calls })
+    for (const cmd of res.commands || []) {
+      if (cmd.node_id && cmd.node_id !== selectedNodeId.value) selectedNodeId.value = cmd.node_id
+      if (cmd.type === 'switch_tab' && cmd.tab) {
+        activeTab.value = cmd.tab
+        await refreshCurrentTab()
+      } else if (cmd.type === 'play_on_wall' && cmd.path) {
+        if (cmd.proto) playProto.value = cmd.proto
+        await jumpAndPlay(cmd.path)
+      } else if (cmd.type === 'snap_stream' && cmd.path) {
+        activeTab.value = 'streams'
+        await refreshCurrentTab()
+        snapStream(cmd.path)
+      }
+    }
+  } catch (e: any) {
+    agentMsgs.value.push({ role: 'assistant', text: '执行失败：' + e.message })
+  } finally {
+    agentBusy.value = false
+  }
+}
 
 async function doLogin() {
   loggingIn.value = true; loginErr.value = ''
@@ -738,4 +821,19 @@ body { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang 
 .toast { padding:10px 14px; border-radius:8px; margin-bottom:16px; font-size:13px; }
 .toast.ok { background:rgba(52,211,153,0.15); border:1px solid rgba(52,211,153,0.35); color:var(--green); }
 .toast.err { background:rgba(248,113,113,0.15); border:1px solid rgba(248,113,113,0.35); color:#fca5a5; }
+.agent-drawer { position:fixed; top:0; right:0; width:380px; max-width:95vw; height:100vh; background:var(--bg2); border-left:1px solid var(--border); z-index:80; display:flex; flex-direction:column; box-shadow:-12px 0 36px rgba(0,0,0,0.5); }
+.agent-head { padding:14px 16px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; }
+.agent-cfg { padding:10px 14px; border-bottom:1px solid var(--border); display:flex; flex-direction:column; gap:8px; background:#070b14; }
+.agent-cfg input { background:var(--bg2); color:#fff; border:1px solid var(--border); border-radius:6px; padding:7px 10px; font-size:12px; }
+.agent-chips { padding:10px 14px; display:flex; gap:6px; flex-wrap:wrap; border-bottom:1px solid var(--border); }
+.chip { background:rgba(56,189,248,0.12); color:var(--accent); border:1px solid rgba(56,189,248,0.28); border-radius:999px; padding:4px 10px; font-size:11.5px; cursor:pointer; }
+.chip:hover { background:rgba(56,189,248,0.24); }
+.agent-msgs { flex:1; overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:10px; }
+.agent-msg { display:flex; }
+.agent-msg.user { justify-content:flex-end; }
+.agent-bubble { max-width:88%; padding:10px 12px; border-radius:10px; font-size:13px; line-height:1.6; background:rgba(30,41,59,0.85); border:1px solid var(--border); }
+.agent-msg.user .agent-bubble { background:rgba(2,132,199,0.28); border-color:rgba(56,189,248,0.4); }
+.agent-tools { display:flex; gap:5px; flex-wrap:wrap; margin-top:6px; }
+.agent-input { padding:12px 14px; border-top:1px solid var(--border); display:flex; gap:8px; }
+.agent-input input { flex:1; background:#070b14; color:#fff; border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px; }
 </style>

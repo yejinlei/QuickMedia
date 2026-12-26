@@ -22,14 +22,20 @@ type Server struct {
 	st        *store.Store
 	pc        *proxy.Client
 	jwtSecret string
+	agentCfg  AgentConfig
 	mux       *http.ServeMux
 }
 
-func NewServer(st *store.Store, jwtSecret string) *Server {
+func NewServer(st *store.Store, jwtSecret string, agentCfg ...AgentConfig) *Server {
+	var ac AgentConfig
+	if len(agentCfg) > 0 {
+		ac = agentCfg[0]
+	}
 	s := &Server{
 		st:        st,
 		pc:        proxy.NewClient(),
 		jwtSecret: jwtSecret,
+		agentCfg:  ac,
 		mux:       http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -109,6 +115,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/audits", s.requireAuth(s.handleAudits))
 	s.mux.HandleFunc("/api/users", s.requireAuth(s.handleUsers))
 	s.mux.HandleFunc("/api/users/", s.requireAuth(s.handleUserSub))
+	s.mux.HandleFunc("/api/agent/chat", s.requireAuth(s.handleAgentChat))
 
 	// Embedded Vue 3 SPA
 	sub, _ := fs.Sub(distFS, "dist")

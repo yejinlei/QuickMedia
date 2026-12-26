@@ -21,6 +21,9 @@ func main() {
 	jwtSecret := flag.String("jwt-secret", "quickmedia-console-secret-change-me", "JWT signing secret")
 	defaultNode := flag.String("default-node", "http://127.0.0.1:8080", "Initial QuickMedia node endpoint if node list is empty")
 	adminPass := flag.String("admin-pass", "admin123", "Initial admin password if admin user does not exist")
+	llmURL := flag.String("llm-url", "", "Optional OpenAI-compatible LLM chat/completions URL for AI Agent")
+	llmKey := flag.String("llm-key", "", "Optional LLM API key for AI Agent")
+	llmModel := flag.String("llm-model", "gpt-4o-mini", "LLM model name for AI Agent")
 	flag.Parse()
 
 	st, err := store.Open(store.Driver(*dbDriver), *dbDSN)
@@ -48,7 +51,11 @@ func main() {
 		})
 	}
 
-	srv := api.NewServer(st, *jwtSecret)
+	srv := api.NewServer(st, *jwtSecret, api.AgentConfig{
+		LLMURL:   *llmURL,
+		LLMKey:   *llmKey,
+		LLMModel: *llmModel,
+	})
 	srv.StartCollector(ctx, 10*time.Second)
 
 	httpSrv := &http.Server{
